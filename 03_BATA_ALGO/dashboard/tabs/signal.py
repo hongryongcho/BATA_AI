@@ -8,6 +8,12 @@ from datetime import datetime, timedelta
 
 import sys
 from pathlib import Path
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    from backports.zoneinfo import ZoneInfo
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from data_loader import (
@@ -20,7 +26,15 @@ from charts import plot_gauge
 
 
 def render():
+    now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
     st.subheader("오늘의 신호")
+    st.caption(f"📡 마지막 업데이트: {now_kst.strftime('%Y-%m-%d %H:%M:%S KST')}  •  자동 갱신 3분 간격")
+
+    # ── 신호 시트 선로딩 (RSI 게이지·현재가 카드·예약 주문 섹션의 종가/RSI를 일치시키기 위함) ──
+    with st.spinner("신호 로딩 중..."):
+        signals = load_qqq_guard_signals()
+        sheet_meta = load_qqq_guard_sheet_meta()
+    _sig_map = {s["ticker"]: s for s in signals}
 
     col1, col2, col3, col4 = st.columns(4)
 
@@ -78,11 +92,11 @@ def render():
 
     # ── RSI(2) TQQQ ──────────────────────────────────────────────
     with col3:
-        _render_rsi_gauge("TQQQ")
+        _render_rsi_gauge("TQQQ", _sig_map)
 
     # ── RSI(2) SOXL ──────────────────────────────────────────────
     with col4:
-        _render_rsi_gauge("SOXL")
+        _render_rsi_gauge("SOXL", _sig_map)
 
     st.divider()
 
@@ -91,23 +105,34 @@ def render():
     pcols = st.columns(5)
     for i, ticker in enumerate(["TQQQ", "SOXL", "QQQ", "SPY", "UPRO"]):
         with pcols[i]:
-            info  = load_realtime_price(ticker)
-            price = info.get("price")
-            chg   = info.get("change_pct", 0.0)
-            if price:
-                st.metric(ticker, f"${price:.2f}", f"{chg:+.2f}%",
-                          delta_color="normal" if chg >= 0 else "inverse")
+            _sig = _sig_map.get(ticker)
+            _sheet_close = None
+            if _sig:
+                try:
+                    _sheet_close = float(_sig["today_close"])
+                except (TypeError, ValueError):
+                    _sheet_close = None
+            if _sheet_close:
+                # TQQQ/SOXL은 시트(장마감 확정치) 종가를 사용해 아래 예약 주문 섹션과 값을 일치시킴
+                # (yfinance 실시간 시세는 주말·장마감 직후 전일/전전일 종가가 섞여 나오는 경우가 있어 배제)
+                st.metric(ticker, f"${_sheet_close:.2f}", "시트 기준 종가", delta_color="off")
             else:
-                st.metric(ticker, "N/A", "")
+                info  = load_realtime_price(ticker)
+                price = info.get("price")
+                chg   = info.get("change_pct", 0.0)
+                if price:
+                    st.metric(ticker, f"${price:.2f}", f"{chg:+.2f}%",
+                              delta_color="normal" if chg >= 0 else "inverse")
+                else:
+                    st.metric(ticker, "N/A", "")
 
     st.divider()
 
     # ── 신호 카드 ────────────────────────────────────────────────
     # 다음 미국 거래일 계산 (ET 기준 16:00 이후면 다음날로)
     try:
-        from zoneinfo import ZoneInfo
         _et = ZoneInfo("America/New_York")
-    except ImportError:
+    except Exception:
         from datetime import timezone
         _et = timezone.utc
     _now_et = datetime.now(_et)
@@ -118,9 +143,6 @@ def render():
     _next_label = f"{_next.month}/{_next.day:02d}({_day_names[_next.weekday()]})"
 
     st.markdown(f"#### 📋 다음 거래일 {_next_label} 예약 주문 (RSI(2) + F&G 필터 + QQQ Crash Guard 기준)")
-    with st.spinner("신호 로딩 중..."):
-        signals = load_qqq_guard_signals()
-        sheet_meta = load_qqq_guard_sheet_meta()
 
     # ── 시트 데이터 신선도 체크 ──────────────────────────────────
     _sheet_updated_at = sheet_meta.get("updated_at")
@@ -259,14 +281,26 @@ _RSI_BUY_THRESHOLD  = 15   # TQQQ/SOXL 공통
 _RSI_SELL_THRESHOLD = {"TQQQ": 75, "SOXL": 90}
 
 
-def _render_rsi_gauge(ticker: str):
-    with st.spinner(f"{ticker} RSI 계산 중..."):
-        df = load_price_history(ticker, period="1y")
-    if df.empty:
-        st.warning(f"{ticker} 데이터 없음")
-        return
-    rsi = compute_rsi(df["close"], period=2)
-    rsi_val = float(rsi.iloc[-1]) if not rsi.empty else 50.0
+def _render_rsi_gauge(ticker: str, sig_map: dict | None = None):
+    # 시트(장마감 확정치 closes 기반)의 RSI를 우선 사용 — 예약 주문 섹션과 동일한 값으로 통일.
+    # yfinance 일봉이 아직 정산되지 않은 날(직전 거래일 Close가 NaN)에는 load_price_history()가
+    # 해당 행을 dropna()로 버려 하루 전 종가 기준 RSI를 반환하므로, 시트 확정값과 어긋날 수 있음.
+    rsi_val = None
+    _sig = (sig_map or {}).get(ticker)
+    if _sig:
+        try:
+            rsi_val = float(_sig["rsi"])
+        except (TypeError, ValueError, KeyError):
+            rsi_val = None
+
+    if rsi_val is None:
+        with st.spinner(f"{ticker} RSI 계산 중..."):
+            df = load_price_history(ticker, period="1y")
+        if df.empty:
+            st.warning(f"{ticker} 데이터 없음")
+            return
+        rsi = compute_rsi(df["close"], period=2)
+        rsi_val = float(rsi.iloc[-1]) if not rsi.empty else 50.0
 
     sell_thr = _RSI_SELL_THRESHOLD.get(ticker, 85)
     st.plotly_chart(

@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -122,6 +123,15 @@ def render_sidebar():
 
 # ── 메인 ────────────────────────────────────────────────────────
 
+def _maybe_auto_refresh(interval_sec: int = 180) -> None:
+    """데이터가 오래되면 부드럽게 재렌더링해 화면을 최신 상태로 유지한다."""
+    last = st.session_state.get("_last_rerun_ts")
+    now = time.monotonic()
+    if last is None or (now - last) >= interval_sec:
+        st.session_state["_last_rerun_ts"] = now
+        st.rerun()
+
+
 def main():
     # ── 신규 세션 감지 → 방문 카운트 ───────────────────────────────
     if "session_id" not in st.session_state:
@@ -134,6 +144,9 @@ def main():
     if user and not st.session_state.get("_login_recorded"):
         record_login(user["email"])
         st.session_state["_login_recorded"] = True
+
+    # ── 데이터 갱신을 위해 정기 재렌더링 (3분 간격) ─────────────────
+    _maybe_auto_refresh(interval_sec=180)
 
     render_sidebar()
 
