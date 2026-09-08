@@ -36,3 +36,10 @@ projects:
     contract: /Users/batagota/BATAGOTA/10_AI_BATA/06_BATA_SCHEDULE/project.contract.yaml
     priority: medium
     tags: [pwa, html, schedule, reminders]
+
+  - id: bata-caricature
+    name: 07_BATA_CARICATURE
+    path: /Users/batagota/BATAGOTA/10_AI_BATA/07_BATA_CARICATURE
+    contract: /Users/batagota/BATAGOTA/10_AI_BATA/07_BATA_CARICATURE/project.contract.yaml
+    priority: medium
+    tags: [python, fastapi, onnx, image, caricature]

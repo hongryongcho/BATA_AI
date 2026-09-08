@@ -1,0 +1,35 @@
+version: 1
+name: bata-caricature
+type: fastapi-service
+root: /Users/batagota/BATAGOTA/10_AI_BATA/07_BATA_CARICATURE
+
+controls:
+  start: uvicorn backend:app --host 127.0.0.1 --port 8793
+  stop: stop caricature server process
+  status: curl http://127.0.0.1:8793/api/health
+  health: curl http://127.0.0.1:8793/api/health
+
+service:
+  default_port: 8793
+  health_url: http://127.0.0.1:8793/api/health
+  process_match:
+    script: uvicorn
+    path_hint: 07_BATA_CARICATURE
+
+domain:
+  primary: https://caricature.batagota.com
+  portal: https://batagota.com
+
+logs:
+  path: /Users/batagota/BATAGOTA/10_AI_BATA/07_BATA_CARICATURE/logs
+
+dependencies:
+  - python3
+  - fastapi
+  - uvicorn
+  - python-multipart
+  - opencv-python-headless
+  - onnxruntime
+  - pillow
+  - numpy
+  - apscheduler

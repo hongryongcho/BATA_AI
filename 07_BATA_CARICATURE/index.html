@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BATA 포토 필터 · 사진 필터 8종</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1>📸 BATA 포토 필터</h1>
+      <p class="sub">사진을 올리면 필터 8종으로 바꿔드립니다 · 인물·반려동물·음식·풍경 아무 사진이나 OK · 전부 서버에서 무료로 처리</p>
+    </header>
+
+    <section class="card">
+      <label class="file-drop" id="drop">
+        <input type="file" id="file" accept="image/*" hidden />
+        <span id="file-label">사진 선택 또는 여기로 드래그</span>
+      </label>
+
+      <div class="presets" id="presets"><!-- 버튼 주입 --></div>
+
+      <button id="go" class="go" disabled>필터 적용</button>
+      <p class="hint">JPG/PNG · 최대 10MB · 결과는 24시간 후 자동 삭제</p>
+      <p class="err" id="err" hidden></p>
+    </section>
+
+    <section class="card result" id="result" hidden>
+      <div class="compare">
+        <figure><figcaption>원본</figcaption><img id="src-img" alt="원본" /></figure>
+        <figure><figcaption>결과</figcaption><img id="out-img" alt="결과" /></figure>
+      </div>
+      <a id="download" class="go" download="bata-photo-filter.png">다운로드</a>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
