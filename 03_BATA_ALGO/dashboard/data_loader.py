@@ -410,7 +410,7 @@ def load_fear_greed() -> dict:
 # ── 백테스트 사이클 추출 ────────────────────────────────────────
 
 def extract_cycles(df: pd.DataFrame) -> list[dict]:
-    """BUY/SELL action에서 투자 사이클(보유 기간) 추출"""
+    """BUY/SELL/SELL_QQQ(QQQ가드 매도) action에서 투자 사이클(보유 기간) 추출"""
     if df.empty or "action" not in df.columns:
         return []
 
@@ -438,7 +438,7 @@ def extract_cycles(df: pd.DataFrame) -> list[dict]:
                 if prev_idx > 0 else row.get("total_assets")
             )
 
-        elif action == "SELL" and in_pos:
+        elif action in ("SELL", "SELL_QQQ") and in_pos:
             sell_date = row["날짜"]
             sell_close = row.get("close")
             sell_assets = pd.to_numeric(row.get("total_assets", 0), errors="coerce") or 0
@@ -459,6 +459,7 @@ def extract_cycles(df: pd.DataFrame) -> list[dict]:
                 "수익률(%)": round(ret_pct, 2),
                 "총자산($)": round(sell_assets, 0),
                 "상태": "완료",
+                "QQQ가드": action == "SELL_QQQ",
                 "_start": buy_date,
                 "_end": sell_date,
             })

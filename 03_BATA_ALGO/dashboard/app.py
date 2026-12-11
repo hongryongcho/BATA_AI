@@ -25,7 +25,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-from auth import is_logged_in, get_current_user, logout, render_login_form, is_supabase_configured
+from auth import is_logged_in, get_current_user, logout, render_login_form
 from tabs import signal, backtest, custom_chart, position, trade_entry, trade_history, journal, account_mgmt, admin
 from session_tracker import record_visit, record_login, get_stats, is_admin
 
@@ -115,10 +115,7 @@ def render_sidebar():
         st.caption("• Google Sheets (백테스트)")
         st.caption("• yfinance (실시간 가격)")
         st.caption("• CNN (Fear & Greed)")
-        if is_supabase_configured():
-            st.caption("• Supabase (개인 거래 DB)")
-        else:
-            st.caption("• Supabase: ⚠️ 미설정")
+        st.caption("• 로컬 SQLite (개인 거래 DB)")
 
 
 # ── 메인 ────────────────────────────────────────────────────────

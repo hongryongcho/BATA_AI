@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from data_loader import load_backtest_data, load_qqq_guard_backtest_data, extract_cycles
+from data_loader import load_qqq_guard_backtest_data, extract_cycles
 from charts import plot_backtest_price
 from auth import is_logged_in
 
@@ -22,22 +22,30 @@ def render():
     with c_algo:
         algo = st.radio(
             "알고리즘",
-            ["RSI(2)+F&G+QQQ가드 (현재)", "RSI(2)+F&G (기존)"],
+            ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱"],
             horizontal=True, key="bt_algo"
         )
     with c_ticker:
         ticker = st.radio("종목 선택", ["TQQQ", "SOXL"], horizontal=True, key="bt_ticker")
 
-    use_guard = algo.startswith("RSI(2)+F&G+QQQ가드")
+    # ── 기간 선택 → 최상단: 선택 종목의 알고리즘별 CAGR 표/그래프 ──
+    from tabs.bata_ui import render_compare, render_backtest, PERIODS
+    period = st.radio("기간", PERIODS, horizontal=True, index=3, key="bt_period")
+    render_compare(ticker, period)
+    st.divider()
+    st.markdown(f"### 🔎 {ticker} · {algo} 상세 백테스트")
+
+    if algo in ("바타매매법", "바타+RSI 교차", "바타 리밸런싱"):
+        render_backtest(algo, ticker, period)
+        return
+
+    use_guard = True
 
     with st.spinner(f"{ticker} 백테스트 데이터 로딩 중..."):
-        if use_guard:
-            df, summary = load_qqq_guard_backtest_data(ticker)
-        else:
-            df, summary = load_backtest_data(ticker)
+        df, summary = load_qqq_guard_backtest_data(ticker)
 
     if df.empty:
-        src = "QQQ Guard" if use_guard else "F&G"
+        src = "QQQ Guard"
         st.error(
             f"'{ticker}_매매기준가' ({src}) 시트 데이터를 불러오지 못했습니다.\n"
             "Google Sheets 연결 및 시트명을 확인하세요."
@@ -51,12 +59,6 @@ def render():
     _render_kpi_cards(summary, df, all_cycles)
 
     st.divider()
-
-    # ── 차트 기간 필터 ────────────────────────────────────────────
-    period = st.radio(
-        "기간", ["1Y", "3Y", "5Y", "전체"],
-        horizontal=True, index=3, key="bt_period"
-    )
 
     last_date = df["날짜"].max()
     if period == "1Y":
@@ -80,7 +82,7 @@ def render():
     st.markdown(f"#### 📈 {ticker} 종가 / RSI(2) / 전고점낙폭")
     st.caption("🟩 녹색 음영 = 보유 기간 (매수 → 매도), 🟧 주황 = 현재 보유 중")
     fig = plot_backtest_price(dff, ticker, cycles=visible_cycles)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, key=f"bt_cur_fig_{ticker}_{period}")
 
     # ── 사이클 현황 ───────────────────────────────────────────────
     _render_cycle_section(all_cycles)
@@ -198,9 +200,10 @@ def _render_cycle_section(cycles: list[dict]):
                 "매도가($)": c["매도가($)"],
                 "보유(일)": c["보유기간(일)"],
                 "수익률(%)": c["수익률(%)"],
-                "상태": "🟡" if c["상태"] == "보유중" else "✅",
+                "상태": "🟡" if c["상태"] == "보유중" else ("🛡️" if c.get("QQQ가드") else "✅"),
             })
         cdf = pd.DataFrame(rows)
+        st.caption("🟡 보유중 · ✅ 정상 매도 · 🛡️ QQQ가드 매도(QQQ 급락)")
 
         def _color_ret(val):
             try:

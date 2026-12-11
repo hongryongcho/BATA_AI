@@ -30,6 +30,9 @@ def render():
     st.subheader("오늘의 신호")
     st.caption(f"📡 마지막 업데이트: {now_kst.strftime('%Y-%m-%d %H:%M:%S KST')}  •  자동 갱신 3분 간격")
 
+    from tabs.bata_ui import render_top_summary
+    render_top_summary()
+
     # ── 신호 시트 선로딩 (RSI 게이지·현재가 카드·예약 주문 섹션의 종가/RSI를 일치시키기 위함) ──
     with st.spinner("신호 로딩 중..."):
         signals = load_qqq_guard_signals()
@@ -98,6 +101,11 @@ def render():
     with col4:
         _render_rsi_gauge("SOXL", _sig_map)
 
+    st.divider()
+
+    # ── 바타 리밸런싱 계산기 (현재가 위) ─────────────────────────
+    from tabs.bata_ui import render_rebalance_calc
+    render_rebalance_calc()
     st.divider()
 
     # ── 현재가 카드 ──────────────────────────────────────────────
@@ -275,6 +283,9 @@ def render():
 """)
 
     st.caption(f"마지막 업데이트: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} (1분 캐시)")
+
+    from tabs.bata_ui import render_signals
+    render_signals()
 
 
 _RSI_BUY_THRESHOLD  = 15   # TQQQ/SOXL 공통

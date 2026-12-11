@@ -1,8 +1,14 @@
 """
-Supabase 인증 모듈
+로컬 인증 모듈 (외부 서비스 의존 없음)
+
+계정은 로컬 SQLite(users 테이블)에 저장되며 관리자 탭에서 관리한다.
+최초 1회에 한해 .env 의 AUTH_EMAIL / AUTH_PASSWORD_HASH 로 초기 계정을 만든다.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
 import sys
 from pathlib import Path
 
@@ -14,45 +20,52 @@ if str(_PARENT) not in sys.path:
 
 from _env_loader import load_env_config
 
+_ITER = 200_000
 
-def _get_supabase_client():
-    """Supabase 클라이언트 반환. 미설정 시 None"""
-    env = load_env_config()
-    url = env.get("SUPABASE_URL", "")
-    key = env.get("SUPABASE_ANON_KEY", "")
-    if not url or not key or url.startswith("https://your"):
-        return None
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, _ITER)
+    return f"pbkdf2_sha256${_ITER}${salt.hex()}${dk.hex()}"
+
+
+def _verify(password: str, stored: str) -> bool:
     try:
-        from supabase import create_client
-        return create_client(url, key)
+        _, it, salt, h = stored.split("$")
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(it))
+        return hmac.compare_digest(dk.hex(), h)
     except Exception:
-        return None
+        return False
 
 
-def is_supabase_configured() -> bool:
-    return _get_supabase_client() is not None
+def _seed_from_env() -> None:
+    """users 테이블이 비어 있으면 .env 의 AUTH_EMAIL/AUTH_PASSWORD_HASH 로 초기 계정 생성"""
+    import db
+    if db.list_users():
+        return
+    env = load_env_config()
+    if env.get("AUTH_EMAIL") and env.get("AUTH_PASSWORD_HASH"):
+        db.set_user(env["AUTH_EMAIL"], env["AUTH_PASSWORD_HASH"])
+
+
+def is_auth_configured() -> bool:
+    import db
+    _seed_from_env()
+    return bool(db.list_users())
 
 
 def login(email: str, password: str) -> tuple[bool, str]:
     """로그인. (성공여부, 에러메시지) 반환"""
-    client = _get_supabase_client()
-    if client is None:
-        return False, "Supabase가 설정되지 않았습니다."
-    try:
-        resp = client.auth.sign_in_with_password({"email": email, "password": password})
-        if resp.user:
-            st.session_state["user"] = {
-                "id": resp.user.id,
-                "email": resp.user.email,
-            }
-            st.session_state["access_token"] = resp.session.access_token
-            return True, ""
-        return False, "로그인 실패"
-    except Exception as e:
-        msg = str(e)
-        if "Invalid login credentials" in msg:
-            return False, "이메일 또는 비밀번호가 올바르지 않습니다."
-        return False, f"로그인 오류: {msg}"
+    import db
+    _seed_from_env()
+    email = email.strip().lower()
+    stored = db.get_user_hash(email)
+    # 계정이 없어도 동일한 해시 연산을 수행해 타이밍 차이를 줄임
+    ok_pw = _verify(password, stored or hash_password("x"))
+    if stored and ok_pw:
+        st.session_state["user"] = {"id": "local-" + email, "email": email}
+        return True, ""
+    return False, "이메일 또는 비밀번호가 올바르지 않습니다."
 
 
 def logout():
@@ -70,48 +83,9 @@ def is_logged_in() -> bool:
 
 def render_login_form():
     """로그인 폼 렌더링. 로그인 성공 시 True 반환"""
-    if not is_supabase_configured():
-        st.warning("⚠️ Supabase가 설정되지 않았습니다.")
-        st.info("""
-**설정 방법:**
-1. [Supabase](https://supabase.com)에서 프로젝트 생성
-2. Project Settings → API에서 URL과 anon key 복사
-3. `.env` 파일에 아래 항목 추가:
-```
-SUPABASE_URL=https://xxxx.supabase.co
-SUPABASE_ANON_KEY=eyJ...
-```
-4. Supabase SQL Editor에서 아래 스키마 실행:
-```sql
-CREATE TABLE trades (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users,
-  trade_date DATE NOT NULL,
-  ticker TEXT NOT NULL,
-  action TEXT NOT NULL,
-  shares NUMERIC NOT NULL,
-  price NUMERIC NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE journal (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users,
-  entry_date DATE NOT NULL,
-  strategy TEXT,
-  resolution TEXT,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now(),
-  UNIQUE(user_id, entry_date)
-);
-
-ALTER TABLE trades ENABLE ROW LEVEL SECURITY;
-ALTER TABLE journal ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "users own trades" ON trades FOR ALL USING (auth.uid() = user_id);
-CREATE POLICY "users own journal" ON journal FOR ALL USING (auth.uid() = user_id);
-```
-        """)
+    if not is_auth_configured():
+        st.warning("⚠️ 로그인 계정이 설정되지 않았습니다.")
+        st.code("python3 dashboard/set_password.py", language="bash")
         return False
 
     with st.form("login_form"):
@@ -129,6 +103,5 @@ CREATE POLICY "users own journal" ON journal FOR ALL USING (auth.uid() = user_id
             st.success("로그인 성공!")
             st.rerun()
             return True
-        else:
-            st.error(msg)
+        st.error(msg)
     return False

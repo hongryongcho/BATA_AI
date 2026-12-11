@@ -1,0 +1,374 @@
+"""
+바타매매법 / 바타+RSI 교차 — Streamlit 렌더링 (백테스트 탭 · 오늘의 신호 탭 공용)
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import bata_algo as ba
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _prices(lev: str) -> pd.DataFrame:
+    return ba.load_prices(lev, ba.PARAMS[lev].ref)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _sim(lev: str, algo: str):
+    return ba.simulate(lev, algo, prices=_prices(lev))
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _outlook(lev: str, algo: str) -> dict:
+    return ba.tomorrow_outlook(lev, algo, prices=_prices(lev))
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _today(lev: str, algo: str) -> dict:
+    return ba.today_signal(lev, algo, prices=_prices(lev))
+
+ALL_ALGOS = ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱"]
+PERIODS = ["1Y", "3Y", "5Y", "전체"]
+
+
+def _years_of(period: str):
+    return {"1Y": 1, "3Y": 3, "5Y": 5}.get(period)
+
+
+def _window(s: pd.Series, period: str):
+    """자산 시리즈를 기간으로 자름. (잘린 시리즈, 기간 충족 여부)"""
+    n = _years_of(period)
+    if n is None:
+        return s, True
+    start = s.index[-1] - pd.DateOffset(years=n)
+    ok = s.index[0] <= start + pd.Timedelta(days=7)
+    return s[s.index >= start], ok
+
+
+def _cagr(s: pd.Series):
+    if len(s) < 2 or s.iloc[0] <= 0 or s.iloc[-1] <= 0:
+        return None
+    yrs = (s.index[-1] - s.index[0]).days / 365.25
+    return ((s.iloc[-1] / s.iloc[0]) ** (1 / yrs) - 1) * 100 if yrs > 0 else None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _equity_bata(ticker: str) -> dict:
+    out = {}
+    for a in ba.BT_ALGOS:
+        d, _ = _sim(ticker, a)
+        out[a] = d.set_index("날짜")["equity"].astype(float)
+    return out
+
+
+def _equity_all(ticker: str) -> dict:
+    """알고리즘별 자산 시리즈 {이름: Series}. 시트 로더는 자체 캐시(종목별), 실패는 캐시하지 않음."""
+    out = dict(_equity_bata(ticker))
+    name = "RSI(2)+F&G+QQQ가드 (현재)"
+    try:
+        import data_loader as dl
+        d, _ = dl.load_qqq_guard_backtest_data(ticker)
+        if d is not None and not d.empty and "total_assets" in d.columns:
+            x = d[["날짜", "total_assets"]].copy()
+            x["total_assets"] = pd.to_numeric(x["total_assets"], errors="coerce")
+            out[name] = x.dropna().drop_duplicates("날짜").set_index("날짜")["total_assets"]
+        else:
+            st.warning(f"{ticker} '{name}' 시트 데이터를 불러오지 못해 비교에서 제외했습니다.")
+    except Exception as e:
+        st.warning(f"{ticker} '{name}' 로딩 실패: {e}")
+    return {k: out[k] for k in ALL_ALGOS if k in out}
+
+
+def render_compare(ticker: str, period: str):
+    """선택 종목·기간에서 알고리즘별 CAGR 비교 + 최고 알고리즘 표시"""
+    st.markdown(f"#### 🏆 {ticker} · {period} 알고리즘별 CAGR 비교")
+    eq = _equity_all(ticker)
+    rows = []
+    for name, s in eq.items():
+        w, ok = _window(s, period)
+        c = _cagr(w) if ok else None
+        mdd = ((w / w.cummax()) - 1).min() * 100 if len(w) > 1 else None
+        rows.append({"알고리즘": name, "CAGR(%)": c, "MDD(%)": mdd if ok else None,
+                     "구간": f"{w.index[0]:%Y-%m-%d} ~ {w.index[-1]:%Y-%m-%d}" if ok else "데이터 기간 부족"})
+    df = pd.DataFrame(rows)
+    valid = df.dropna(subset=["CAGR(%)"])
+    if valid.empty:
+        st.info("비교 가능한 데이터가 없습니다.")
+        return
+    best = valid.loc[valid["CAGR(%)"].idxmax()]
+    st.success(f"🥇 {period} 최고: **{best['알고리즘']}** — CAGR **{best['CAGR(%)']:+.1f}%** (MDD {best['MDD(%)']:.1f}%)")
+    df["순위"] = df["CAGR(%)"].rank(ascending=False, method="min")
+    df = df.sort_values("CAGR(%)", ascending=False, na_position="last")[["순위", "알고리즘", "CAGR(%)", "MDD(%)", "구간"]]
+
+    def _hl(r):
+        return (["background-color: rgba(34,197,94,0.18); font-weight: 600"] * len(r)
+                if r["알고리즘"] == best["알고리즘"] else [""] * len(r))
+    st.dataframe(df.style.apply(_hl, axis=1).format(
+        {"순위": "{:.0f}", "CAGR(%)": "{:+.1f}", "MDD(%)": "{:.1f}"}, na_rep="—"),
+        hide_index=True, width="stretch", key=f"cmp_tbl_{ticker}_{period}")
+
+    fig = go.Figure()
+    for name, s in eq.items():
+        w, ok = _window(s, period)
+        if ok and len(w) > 1:
+            fig.add_trace(go.Scatter(x=w.index, y=w / w.iloc[0] * 100, name=name, line=dict(width=2)))
+    fig.update_yaxes(type="log", title="기간 시작=100 (로그)")
+    fig.update_layout(height=360, margin=dict(l=10, r=10, t=20, b=10), hovermode="x unified",
+                      legend=dict(orientation="h", y=-0.2))
+    st.plotly_chart(fig, use_container_width=True, key=f"cmp_fig_{ticker}_{period}")
+    st.caption("바타 계열: 2010~ 시뮬(수수료 0.05%·양도세 22%) / RSI(2) 계열: 구글시트 2021-01~ (비용 모델 상이). "
+               "각 알고리즘의 마지막 데이터 기준으로 N년을 역산 · '전체'는 알고리즘별 데이터 기간이 다름.")
+
+
+def render_backtest(algo: str, ticker: str, period: str):
+    with st.spinner(f"{ticker} {algo} 시뮬레이션 중..."):
+        try:
+            df, trades = _sim(ticker, algo)
+        except Exception as e:
+            st.error(f"가격 데이터 로딩/시뮬레이션 실패: {e}")
+            return
+    df_all = df
+    n = _years_of(period)
+    if n:
+        df = df_all[df_all["날짜"] >= df_all["날짜"].iloc[-1] - pd.DateOffset(years=n)].reset_index(drop=True)
+    p = ba.perf(df)
+    if n:  # 기간 시작 자산 기준 CAGR/누적배수
+        base = float(df["equity"].iloc[0])
+        p["mult"] = float(df["equity"].iloc[-1]) / base
+        yrs = max((df["날짜"].iloc[-1] - df["날짜"].iloc[0]).days / 365.25, 1e-9)
+        p["cagr"] = (p["mult"] ** (1 / yrs) - 1) * 100
+    st.caption(
+        f"{ba.START_DATE} 시작 · 초기 $10,000 · 종가 체결 · 수수료 0.05%(편도) · "
+        "양도세 22%(익년 첫 거래일 납부) · 정수 주식 · 현금 이자 없음"
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("CAGR", f"{p['cagr']:+.1f}%")
+    c2.metric("MDD", f"{p['mdd']:.1f}%")
+    c3.metric("누적 배수", f"{p['mult']:,.1f}배")
+    c4.metric("최종 자산", f"${p['final']:,.0f}")
+
+    st.divider()
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["날짜"], y=df["equity"], name="자산", line=dict(width=2)))
+    fig.update_yaxes(type="log", title="자산 ($, 로그)")
+    fig.update_layout(height=420, margin=dict(l=10, r=10, t=30, b=10), hovermode="x unified")
+    st.markdown(f"#### 📈 {ticker} · {algo} 자산 곡선 ({period})")
+    st.plotly_chart(fig, use_container_width=True, key=f"bt_fig_{ticker}_{algo}_{period}")
+
+    st.divider()
+
+    st.markdown("#### 연도별 수익률")
+    yr = ba.yearly_returns(df_all)
+    st.dataframe(yr, hide_index=True, width="stretch")
+
+    with st.expander(f"🧾 매매 내역 ({len(trades):,}건)"):
+        t = trades.sort_values("날짜", ascending=False) if len(trades) else trades
+        st.dataframe(t, hide_index=True, width="stretch", height=380)
+
+    with st.expander("📋 최근 30일 상태"):
+        cols = ["날짜", "close", "equity", "state", "mode", "lev_w", "gld_w", "rsi_ref", "rsi_lev", "why"]
+        r = df.tail(30).sort_values("날짜", ascending=False)[cols]
+        st.dataframe(r, hide_index=True, width="stretch")
+
+
+def _trade_txt(lev: str, kind: str, qty, dpct: float, action: str) -> str:
+    """예: '▼ 하방 · GLD→TQQQ 매수 1,234주' / '▲ 상방 · TQQQ 매도 500주'"""
+    if kind not in ("매수", "매도") or not qty:
+        return "-"
+    arrow = "▼ 하방" if dpct < 0 else "▲ 상방"
+    if kind == "매수":
+        src = "GLD→" if "GLD 매도" in action else ""
+        what = f"{src}{lev} 매수"
+    else:
+        what = f"{lev}→GLD 매도" if "GLD" in action else f"{lev} 매도"
+    return f"{arrow} · {what} {int(qty):,}주"
+
+
+def _short_cond(cond: str, ref: str, lev: str) -> str:
+    c = (cond.replace("RSI(레버리지)", f"{lev}RSI").replace(" 종가", "")
+         .replace("(복귀 필수)", "·필수").replace("상향돌파", "돌파")
+         .replace("(눌림목 B)", "·눌림B").replace("(C)", "·C")
+         .replace(" ≤ ", "≤").replace(" ≥ ", "≥").replace(" > ", ">").replace(" < ", "<"))
+    return c.replace(ref, ref)
+
+
+def _short_act(lev: str, kind: str, action: str) -> str:
+    a = action.replace("레버리지", lev)
+    if "복귀" in a:
+        return "바타복귀"
+    if kind == "매수":
+        return f"GLD→{lev}" if "GLD 매도" in a else lev
+    if kind == "매도":
+        return f"{lev}→GLD" if "GLD" in a else lev
+    return a.replace(" 비중", "").replace(lev + " ", lev)
+
+
+def _trigger_html(lev: str, o: dict) -> str:
+    """모바일용 컴팩트 표: 가격(방향·변동률) | 조건 | 매매(수량)"""
+    css = ("<style>.bt{width:100%;border-collapse:collapse;font-size:.82rem;line-height:1.25}"
+           ".bt th{font-weight:500;opacity:.6;text-align:left;padding:2px 4px;font-size:.72rem}"
+           ".bt td{padding:5px 4px;border-top:1px solid rgba(128,128,128,.2);vertical-align:top}"
+           ".bt small{opacity:.65;font-size:.72rem}.bt .b{color:#3b82f6;font-weight:700}"
+           ".bt .s{color:#ef4444;font-weight:700}.bt .n{opacity:.8}"
+           ".bt .dn{color:#ef4444}.bt .up{color:#22c55e}</style>")
+    rows = []
+    for t in o["triggers"]:
+        kind, qty, d = t["구분"], t["수량"], t["레버리지대비"]
+        near = bool(t.get("근접") == True)  # noqa: E712 (NaN 안전)
+        arrow, cls = ("▼", "dn") if d < 0 else ("▲", "up")
+        bg = ""
+        if near:
+            bg = (' style="background:rgba(59,130,246,.16)"' if kind == "매수"
+                  else ' style="background:rgba(239,68,68,.16)"')
+        price = (f"<b>{arrow} ${t['레버리지가']:,.2f}</b><br>"
+                 f"<small class='{cls}'>{d:+.1f}%</small>")
+        cond = _short_cond(t["조건"], o["ref"], lev)
+        if t.get("기준가") == t.get("기준가") and t.get("기준가") is not None:
+            cond += f"<br><small>{o['ref']} ${t['기준가']:,.0f}</small>"
+        act = _short_act(lev, kind, t["행동"])
+        if kind in ("매수", "매도") and qty:
+            k = "b" if kind == "매수" else "s"
+            trade = f"<span class='{k}'>{kind} {int(qty):,}주</span><br><small>{act}</small>"
+        else:
+            trade = f"<span class='n'>{act}</span>"
+        rows.append(f"<tr{bg}><td>{price}</td><td>{cond}</td><td>{trade}</td></tr>")
+    return (css + "<table class='bt'><tr><th>가격</th><th>조건</th><th>매매</th></tr>"
+            + "".join(rows) + "</table>")
+
+
+def render_top_summary():
+    """오늘의 신호 최상단 — TQQQ 바타매매법 / SOXL RSI(2)+F&G+QQQ가드(현재) 초간단 요약"""
+    cols = st.columns(2)
+    with cols[0], st.container(border=True):
+        try:
+            tk, algo = "TQQQ", "바타매매법"
+            s = _today(tk, algo)
+            o = _outlook(tk, algo)
+            stk = " · ".join(x for x in (
+                f"{tk} {s['shares_L']:,}주" if s["shares_L"] else "",
+                f"GLD {s['shares_G']:,}주" if s["shares_G"] else "") if x) or "0주"
+            st.markdown(f"**🏆 {tk}** · {algo}")
+            st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : {stk}) "
+                        f"({s['cash_pct']:.0f}:{s['stock_pct']:.0f})%", unsafe_allow_html=True)
+            lines = []
+            for r in o["triggers"]:
+                d = r["레버리지대비"]
+                dirn = ("<span style='color:#ef4444'>▼ 하락</span>" if d < 0
+                        else "<span style='color:#22c55e'>▲ 상승</span>")
+                act = _short_act(tk, r["구분"], r["행동"])
+                ln = f"{dirn} &#36;{r['레버리지가']:,.2f} ({d:+.0f}%) · {r['구분']} {act}"
+                lines.append(f"<b>{ln}</b>" if r.get("근접") == True else ln)  # noqa: E712
+            st.markdown("내일대응 :<br>" + "<br>".join(lines), unsafe_allow_html=True)
+        except Exception as e:
+            st.warning(f"TQQQ 요약 실패: {e}")
+    with cols[1], st.container(border=True):
+        try:
+            from data_loader import load_qqq_guard_signals
+            g = next((x for x in load_qqq_guard_signals() if x.get("ticker") == "SOXL"), None)
+            st.markdown("**🏆 SOXL** · RSI(2)+F&G+QQQ가드")
+            if not g:
+                st.warning("SOXL 시트 신호 없음")
+            else:
+                held = "보유" in g["current_state"]
+                st.markdown(f"현재 : **{'📦 주식 보유' if held else '💵 현금 보유'}**")
+                st.markdown(f"오늘대응 :<br>매수 예약가: <b>&#36;{float(g['buy_limit']):,.2f}</b><br>"
+                            f"매도 예약가: <b>&#36;{float(g['sell_limit']):,.2f}</b>", unsafe_allow_html=True)
+        except Exception as e:
+            st.warning(f"SOXL 요약 실패: {e}")
+
+
+def render_signals():
+    """오늘의 신호 탭 하단 — 알고리즘별 구분 표시"""
+    st.divider()
+    st.markdown("### 🧭 알고리즘별 오늘의 신호 (바타매매법)")
+    st.caption("종가 기준 · 일봉 확정 후 판단 · 가격: yfinance")
+    for algo in ba.ALGOS:
+        st.markdown(f"#### {algo}")
+        cols = st.columns(2)
+        for col, lev in zip(cols, ["TQQQ", "SOXL"]):
+            with col:
+                try:
+                    s = _today(lev, algo)
+                except Exception as e:
+                    st.warning(f"{lev} 신호 계산 실패: {e}")
+                    continue
+                lt = s["last_trade"]
+                lt_txt = "없음" if not lt else (
+                    f"{pd.Timestamp(lt['날짜']).strftime('%Y-%m-%d')} {lt['종목']} "
+                    f"{int(lt['수량']):,}주 {lt['구분']} @ ${lt['가격']:,.2f}")
+                with st.container(border=True):
+                    st.markdown(f"**{lev}** · 기준지수 {ba.PARAMS[lev].ref} · {pd.Timestamp(s['date']).strftime('%Y-%m-%d')}")
+                    stk = " · ".join(x for x in (
+                        f"{lev} {s['shares_L']:,}주" if s["shares_L"] else "",
+                        f"GLD {s['shares_G']:,}주" if s["shares_G"] else "") if x) or "0주"
+                    (st.warning if s.get("changed") else st.info)(
+                        f"오늘 행동: **{s['action']}**  (${s['cash']:,.0f} : {stk})"
+                        f"({s['cash_pct']:.0f}:{s['stock_pct']:.0f})%"
+                    )
+                    st.markdown(
+                        f"- 상태: **{s['status']}**\n"
+                        f"- 보유: {s['hold']} (레버리지 {s['lev_w']*100:.0f}% / GLD {s['gld_w']*100:.0f}%)\n"
+                        f"- 사유: {s['reason']}\n"
+                        f"- RSI(14): {ba.PARAMS[lev].ref} {s['rsi_ref']:.1f} / {lev} {s['rsi_lev']:.1f}\n"
+                        f"- 최근 매매: {lt_txt}"
+                    )
+                    if True:
+                        try:
+                            o = _outlook(lev, algo)
+                        except Exception as e:
+                            st.caption(f"내일 예측 계산 실패: {e}")
+                        else:
+                            st.markdown(
+                                f"**🔮 내일 변화 구간** ({lev} 현재가 ${o['lev_close']:,.2f})"
+                            )
+                            if o["triggers"]:
+                                st.markdown(_trigger_html(lev, o), unsafe_allow_html=True)
+                                st.caption(
+                                    f"보유 {lev} {o['shares_L']:,}주 · GLD {o['shares_G']:,}주 · 현금 ${o['cash']:,.0f}  \n"
+                                    "음영: 파랑=가까운 매수점 · 빨강=가까운 매도점 · 수량은 그 가격 도달 시 기준"
+                                )
+                            st.caption("내일 종가 기준 · 기준지수 변동의 3배로 환산한 근사치 (실제 판단은 기준지수 종가 기준)")
+
+
+def render_rebalance_calc():
+    """바타 리밸런싱 — 사용자가 종목/현금/보유수량 입력 → 직전 종가 기준 매수·매도 수량 계산"""
+    st.markdown("### ⚖️ 바타 리밸런싱 계산기")
+    st.caption("RSI(14) ≤30 → 주식 100% · ≥40 → 20% · 사이 선형. 직전 종가 기준으로 목표 비중에 맞춘 매수/매도 수량을 계산합니다.")
+    with st.form("rebal_form"):
+        c1, c2, c3 = st.columns(3)
+        lev = c1.radio("종목", ["TQQQ", "SOXL"], horizontal=True, key="rb_lev")
+        cash = c2.number_input("보유 현금($)", min_value=0.0, value=0.0, step=100.0, key="rb_cash")
+        shares = c3.number_input("보유 주식 수", min_value=0, value=0, step=1, key="rb_sh")
+        go = st.form_submit_button("계산")
+    if not go:
+        return
+    try:
+        q = ba.rebalance_quote(lev, float(cash), int(shares), prices=_prices(lev))
+    except Exception as e:
+        st.warning(f"계산 실패: {e}")
+        return
+    if q["equity"] <= 0:
+        st.info("현금 또는 보유 주식을 입력하세요.")
+        return
+    st.markdown(
+        f"**{lev}** · 기준일 {q['date']:%Y-%m-%d} · 종가 &#36;{q['close']:,.2f} · RSI(14) **{q['rsi']:.1f}** "
+        f"→ 목표 주식 비중 **{q['weight']*100:.0f}%**"
+    )
+    d = q["diff"]
+    if d > 0:
+        st.success(f"🟢 **{d:,}주 매수** (목표 보유 {q['target_shares']:,}주)")
+    elif d < 0:
+        st.error(f"🔴 **{-d:,}주 매도** (목표 보유 {q['target_shares']:,}주)")
+    else:
+        st.info("유지 (매매 없음)")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("총 자산", f"${q['equity']:,.0f}")
+    m2.metric("현재 주식 비중", f"{q['cur_pct']:.1f}%")
+    m3.metric("매매 후 주식:현금", f"{q['after_pct']:.0f} : {100-q['after_pct']:.0f}")
+    st.caption(f"매매 후 예상 현금 ${q['cash_after']:,.0f} · 수수료 0.05% 반영 · 정수 주식 · 종가 체결 가정")

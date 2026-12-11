@@ -1,51 +1,69 @@
 """
-Supabase DB CRUD 모듈 (accounts, trades, journal)
+로컬 SQLite CRUD 모듈 (accounts, trades, journal) — 외부 서비스 의존 없음
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import sqlite3
+import uuid
 from datetime import date
+from pathlib import Path
 
 import streamlit as st
 
-_PARENT = Path(__file__).parent.parent
-if str(_PARENT) not in sys.path:
-    sys.path.insert(0, str(_PARENT))
+DB_PATH = Path(__file__).parent / "data" / "dashboard.db"
 
-from _env_loader import load_env_config
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  email TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS accounts (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL,
+  broker TEXT DEFAULT '', initial_cash REAL DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, name));
+CREATE TABLE IF NOT EXISTS trades (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_id TEXT,
+  trade_date TEXT NOT NULL, ticker TEXT NOT NULL, action TEXT NOT NULL,
+  shares REAL NOT NULL DEFAULT 0, price REAL NOT NULL, notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS journal (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, entry_date TEXT NOT NULL,
+  strategy TEXT DEFAULT '', resolution TEXT DEFAULT '',
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(user_id, entry_date));
+"""
 
 
-def _client():
-    env = load_env_config()
-    url = env.get("SUPABASE_URL", "")
-    key = env.get("SUPABASE_ANON_KEY", "")
-    if not url or not key:
-        return None
+def _conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(DB_PATH)
+    c.row_factory = sqlite3.Row
+    c.executescript(_SCHEMA)
+    return c
+
+
+def _rows(sql: str, args: tuple = ()) -> list[dict]:
+    with _conn() as c:
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
+def _exec(sql: str, args: tuple = ()) -> None:
+    c = _conn()
     try:
-        from supabase import create_client
-        client = create_client(url, key)
-        token = st.session_state.get("access_token")
-        if token:
-            client.auth.set_session(token, token)
-        return client
-    except Exception:
-        return None
+        with c:
+            c.execute(sql, args)
+    finally:
+        c.close()
+
+
+def _id() -> str:
+    return uuid.uuid4().hex
 
 
 # ── 계좌 관리 ────────────────────────────────────────────────────
 
 def get_accounts(user_id: str) -> list[dict]:
-    c = _client()
-    if c is None:
-        return []
     try:
-        resp = (c.table("accounts")
-                .select("*")
-                .eq("user_id", user_id)
-                .order("created_at")
-                .execute())
-        return resp.data or []
+        return _rows("SELECT * FROM accounts WHERE user_id=? ORDER BY created_at, rowid", (user_id,))
     except Exception as e:
         st.error(f"계좌 조회 실패: {e}")
         return []
@@ -54,20 +72,13 @@ def get_accounts(user_id: str) -> list[dict]:
 def upsert_account(user_id: str, name: str, broker: str = "",
                    initial_cash: float = 0.0,
                    account_id: str | None = None) -> bool:
-    c = _client()
-    if c is None:
-        return False
     try:
-        data = {
-            "user_id": user_id,
-            "name": name,
-            "broker": broker,
-            "initial_cash": initial_cash,
-        }
         if account_id:
-            c.table("accounts").update(data).eq("id", account_id).execute()
+            _exec("UPDATE accounts SET name=?, broker=?, initial_cash=? WHERE id=?",
+                  (name, broker, initial_cash, account_id))
         else:
-            c.table("accounts").insert(data).execute()
+            _exec("INSERT INTO accounts (id,user_id,name,broker,initial_cash) VALUES (?,?,?,?,?)",
+                  (_id(), user_id, name, broker, initial_cash))
         return True
     except Exception as e:
         st.error(f"계좌 저장 실패: {e}")
@@ -75,11 +86,9 @@ def upsert_account(user_id: str, name: str, broker: str = "",
 
 
 def delete_account(account_id: str) -> bool:
-    c = _client()
-    if c is None:
-        return False
     try:
-        c.table("accounts").delete().eq("id", account_id).execute()
+        _exec("UPDATE trades SET account_id=NULL WHERE account_id=?", (account_id,))
+        _exec("DELETE FROM accounts WHERE id=?", (account_id,))
         return True
     except Exception as e:
         st.error(f"계좌 삭제 실패: {e}")
@@ -90,18 +99,14 @@ def delete_account(account_id: str) -> bool:
 
 def get_trades(user_id: str, account_id: str | None = None) -> list[dict]:
     """account_id 지정 시 해당 계좌 거래만 반환"""
-    c = _client()
-    if c is None:
-        return []
     try:
-        q = (c.table("trades")
-             .select("*")
-             .eq("user_id", user_id)
-             .order("trade_date", desc=True))
+        sql = "SELECT * FROM trades WHERE user_id=?"
+        args: list = [user_id]
         if account_id:
-            q = q.eq("account_id", account_id)
-        resp = q.execute()
-        return resp.data or []
+            sql += " AND account_id=?"
+            args.append(account_id)
+        sql += " ORDER BY trade_date DESC, rowid DESC"
+        return _rows(sql, tuple(args))
     except Exception as e:
         st.error(f"거래 조회 실패: {e}")
         return []
@@ -114,23 +119,11 @@ def add_trade(user_id: str, trade_date: date, ticker: str,
     """BUY/SELL/DEPOSIT/WITHDRAWAL/TRANSFER 거래 저장.
     현금 거래(DEPOSIT/WITHDRAWAL/TRANSFER) 시 ticker='CASH', shares=0.
     """
-    c = _client()
-    if c is None:
-        return False
     try:
-        data: dict = {
-            "user_id": user_id,
-            "trade_date": trade_date.isoformat(),
-            "ticker": ticker,
-            "action": action,
-            "shares": shares,
-            "price": price,
-        }
-        if account_id:
-            data["account_id"] = account_id
-        if notes:
-            data["notes"] = notes
-        c.table("trades").insert(data).execute()
+        _exec("INSERT INTO trades (id,user_id,account_id,trade_date,ticker,action,shares,price,notes) "
+              "VALUES (?,?,?,?,?,?,?,?,?)",
+              (_id(), user_id, account_id, trade_date.isoformat(), ticker, action,
+               shares, price, notes or ""))
         return True
     except Exception as e:
         st.error(f"거래 저장 실패: {e}")
@@ -138,11 +131,8 @@ def add_trade(user_id: str, trade_date: date, ticker: str,
 
 
 def delete_trade(trade_id: str) -> bool:
-    c = _client()
-    if c is None:
-        return False
     try:
-        c.table("trades").delete().eq("id", trade_id).execute()
+        _exec("DELETE FROM trades WHERE id=?", (trade_id,))
         return True
     except Exception as e:
         st.error(f"거래 삭제 실패: {e}")
@@ -152,17 +142,9 @@ def delete_trade(trade_id: str) -> bool:
 # ── 투자 일지 ────────────────────────────────────────────────────
 
 def get_journal(user_id: str, limit: int = 30) -> list[dict]:
-    c = _client()
-    if c is None:
-        return []
     try:
-        resp = (c.table("journal")
-                .select("*")
-                .eq("user_id", user_id)
-                .order("entry_date", desc=True)
-                .limit(limit)
-                .execute())
-        return resp.data or []
+        return _rows("SELECT * FROM journal WHERE user_id=? ORDER BY entry_date DESC LIMIT ?",
+                     (user_id, limit))
     except Exception as e:
         st.error(f"일지 조회 실패: {e}")
         return []
@@ -170,17 +152,11 @@ def get_journal(user_id: str, limit: int = 30) -> list[dict]:
 
 def upsert_journal(user_id: str, entry_date: date,
                    strategy: str, resolution: str) -> bool:
-    c = _client()
-    if c is None:
-        return False
     try:
-        c.table("journal").upsert({
-            "user_id": user_id,
-            "entry_date": entry_date.isoformat(),
-            "strategy": strategy,
-            "resolution": resolution,
-            "updated_at": "now()",
-        }, on_conflict="user_id,entry_date").execute()
+        _exec("INSERT INTO journal (id,user_id,entry_date,strategy,resolution) VALUES (?,?,?,?,?) "
+              "ON CONFLICT(user_id,entry_date) DO UPDATE SET strategy=excluded.strategy, "
+              "resolution=excluded.resolution, updated_at=CURRENT_TIMESTAMP",
+              (_id(), user_id, entry_date.isoformat(), strategy, resolution))
         return True
     except Exception as e:
         st.error(f"일지 저장 실패: {e}")
@@ -188,16 +164,45 @@ def upsert_journal(user_id: str, entry_date: date,
 
 
 def get_journal_by_date(user_id: str, entry_date: date) -> dict | None:
-    c = _client()
-    if c is None:
-        return None
     try:
-        resp = (c.table("journal")
-                .select("*")
-                .eq("user_id", user_id)
-                .eq("entry_date", entry_date.isoformat())
-                .execute())
-        data = resp.data
-        return data[0] if data else None
+        r = _rows("SELECT * FROM journal WHERE user_id=? AND entry_date=?",
+                  (user_id, entry_date.isoformat()))
+        return r[0] if r else None
     except Exception:
         return None
+
+
+# ── 로그인 사용자 ────────────────────────────────────────────────
+
+def list_users() -> list[dict]:
+    return _rows("SELECT email, created_at FROM users ORDER BY created_at, rowid")
+
+
+def get_user_hash(email: str) -> str | None:
+    r = _rows("SELECT password_hash FROM users WHERE email=?", (email.strip().lower(),))
+    return r[0]["password_hash"] if r else None
+
+
+def set_user(email: str, password_hash: str) -> None:
+    """사용자 추가 또는 비밀번호 해시 갱신"""
+    _exec("INSERT INTO users (email,password_hash) VALUES (?,?) "
+          "ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash",
+          (email.strip().lower(), password_hash))
+
+
+def delete_user(email: str) -> None:
+    _exec("DELETE FROM users WHERE email=?", (email.strip().lower(),))
+
+
+def rename_user(old: str, new: str) -> None:
+    """이메일 변경. 거래/일지/계좌 데이터(user_id)도 함께 이전한다."""
+    old, new = old.strip().lower(), new.strip().lower()
+    c = _conn()
+    try:
+        with c:
+            c.execute("UPDATE users SET email=? WHERE email=?", (new, old))
+            for t in ("accounts", "trades", "journal"):
+                c.execute(f"UPDATE {t} SET user_id=? WHERE user_id=?",
+                          ("local-" + new, "local-" + old))
+    finally:
+        c.close()
