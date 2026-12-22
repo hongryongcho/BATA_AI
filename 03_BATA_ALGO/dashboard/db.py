@@ -130,6 +130,41 @@ def add_trade(user_id: str, trade_date: date, ticker: str,
         return False
 
 
+def is_recent_duplicate(user_id: str, trade_date: date, ticker: str, action: str,
+                        shares: float, price: float, account_id: str | None,
+                        seconds: int = 10) -> bool:
+    """같은 내용의 거래가 직전 N초 안에 이미 저장됐는지 (저장 버튼 연타 방지)"""
+    try:
+        r = _rows(
+            "SELECT 1 FROM trades WHERE user_id=? AND COALESCE(account_id,'')=COALESCE(?,'') "
+            "AND trade_date=? AND ticker=? AND action=? AND shares=? AND price=? "
+            "AND created_at >= datetime('now', ?) LIMIT 1",
+            (user_id, account_id, trade_date.isoformat(), ticker, action, shares, price,
+             f"-{int(seconds)} seconds"))
+        return bool(r)
+    except Exception:
+        return False
+
+
+def delete_trades(user_id: str, trade_ids: list[str]) -> int:
+    """본인 거래만 일괄 삭제. 삭제된 건수 반환"""
+    if not trade_ids:
+        return 0
+    try:
+        c = _conn()
+        try:
+            with c:
+                q = ",".join("?" * len(trade_ids))
+                cur = c.execute(f"DELETE FROM trades WHERE user_id=? AND id IN ({q})",
+                                (user_id, *trade_ids))
+                return cur.rowcount
+        finally:
+            c.close()
+    except Exception as e:
+        st.error(f"거래 삭제 실패: {e}")
+        return 0
+
+
 def delete_trade(trade_id: str) -> bool:
     try:
         _exec("DELETE FROM trades WHERE id=?", (trade_id,))

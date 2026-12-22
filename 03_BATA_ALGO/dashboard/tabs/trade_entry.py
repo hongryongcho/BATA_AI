@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from auth import get_current_user
-from db import add_trade, get_accounts
+from db import add_trade, get_accounts, is_recent_duplicate
 from data_loader import load_realtime_price
 
 STOCK_TICKERS = ["TQQQ", "SOXL", "SPY", "UPRO", "QLD", "기타"]
@@ -124,6 +124,13 @@ def render():
             return
         if not is_cash and shares <= 0:
             st.error("수량을 올바르게 입력하세요.")
+            return
+
+        # 저장 버튼 연타/재실행으로 같은 거래가 여러 번 들어가는 것 방지
+        if is_recent_duplicate(user["id"], trade_date, ticker, action_code,
+                               shares, price, sel_account_id):
+            st.warning("⚠️ 방금 동일한 거래가 이미 저장되어 중복 저장을 막았습니다. "
+                       "(같은 거래를 또 넣으려면 10초 후 다시 저장하세요)")
             return
 
         ok = add_trade(

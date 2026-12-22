@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from auth import get_current_user
-from db import get_trades, get_accounts, delete_trade
+from db import get_trades, get_accounts, delete_trades
 
 CASH_ACTIONS = {"DEPOSIT", "WITHDRAWAL", "TRANSFER"}
 
@@ -141,17 +141,27 @@ def render():
     )
 
     # ── 삭제 ─────────────────────────────────────────────────────
-    with st.expander("🗑️ 거래 삭제"):
-        st.warning("삭제된 거래는 복구할 수 없습니다.")
-        trade_ids = filtered["id"].tolist()
-        trade_labels = [
-            f"{r['거래일']} {r['종목']} {r['구분']} {r.get('수량', 0):.2f}"
-            for _, r in display.iterrows()
-        ]
-        if trade_ids:
-            sel_label = st.selectbox("삭제할 거래 선택", trade_labels, key="del_trade")
-            sel_idx = trade_labels.index(sel_label)
-            if st.button("삭제", type="secondary", key="del_btn"):
-                if delete_trade(trade_ids[sel_idx]):
-                    st.success("삭제 완료")
-                    st.rerun()
+    st.markdown("#### 🗑️ 거래 삭제")
+    st.caption("삭제할 행의 체크박스를 선택한 뒤 아래 버튼을 누르세요. (현재 필터/계좌 기준 목록)")
+    del_df = display.copy()
+    del_df.insert(0, "삭제", False)
+    edited = st.data_editor(
+        del_df,
+        hide_index=True,
+        width="stretch",
+        height=320,
+        disabled=[c for c in del_df.columns if c != "삭제"],
+        column_config={"삭제": st.column_config.CheckboxColumn("삭제", default=False)},
+        key=f"del_editor_{sel_acc_name}_{len(filtered)}",
+    )
+    # display 와 filtered 는 같은 순서/행 수 → 위치로 id 매칭 (동일 내용 중복 행도 구분됨)
+    selected_ids = filtered["id"].to_numpy()[edited["삭제"].to_numpy()].tolist()
+
+    if selected_ids:
+        st.error(f"선택된 거래 {len(selected_ids)}건이 영구 삭제됩니다. 복구할 수 없습니다.")
+        confirm = st.checkbox("삭제를 확인합니다", key="del_confirm")
+        if st.button(f"선택한 {len(selected_ids)}건 삭제", type="primary",
+                     disabled=not confirm, key="del_btn"):
+            n = delete_trades(user["id"], selected_ids)
+            st.success(f"{n}건 삭제 완료")
+            st.rerun()

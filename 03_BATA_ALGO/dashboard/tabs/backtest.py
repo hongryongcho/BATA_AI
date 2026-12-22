@@ -22,7 +22,7 @@ def render():
     with c_algo:
         algo = st.radio(
             "알고리즘",
-            ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱"],
+            ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱", "바타 플러스"],
             horizontal=True, key="bt_algo"
         )
     with c_ticker:
@@ -35,7 +35,7 @@ def render():
     st.divider()
     st.markdown(f"### 🔎 {ticker} · {algo} 상세 백테스트")
 
-    if algo in ("바타매매법", "바타+RSI 교차", "바타 리밸런싱"):
+    if algo in ("바타매매법", "바타+RSI 교차", "바타 리밸런싱", "바타 플러스"):
         render_backtest(algo, ticker, period)
         return
 

@@ -338,9 +338,11 @@ def qr_png(url: str) -> StreamingResponse:
 
 @app.websocket("/mqtt-ws")
 async def mqtt_ws_proxy(ws: WebSocket) -> None:
-    await ws.accept()
+    await ws.accept(subprotocol="mqtt")
     try:
-        async with _ws.connect(f"ws://127.0.0.1:{MQTT_PORT_WS}") as broker:
+        async with _ws.connect(
+            f"ws://127.0.0.1:{MQTT_PORT_WS}", subprotocols=["mqtt"]
+        ) as broker:
             async def c2b() -> None:
                 while True:
                     data = await ws.receive_bytes()
@@ -360,8 +362,10 @@ async def mqtt_ws_proxy(ws: WebSocket) -> None:
             )
             for t in pending:
                 t.cancel()
-    except (WebSocketDisconnect, Exception):
+    except WebSocketDisconnect:
         pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mqtt-ws] proxy error: {exc!r}", flush=True)
 
 
 def _validate_machine(machine_no: int) -> None:

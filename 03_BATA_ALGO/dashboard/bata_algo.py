@@ -59,14 +59,48 @@ def rsi_wilder(s: pd.Series, n: int = 14) -> pd.Series:
     return (100 - 100 / (1 + rs)).fillna(100.0).where(up.notna())
 
 
+def fill_close_from_intraday(close: pd.DataFrame, tickers: list) -> pd.DataFrame:
+    """yfinance 일봉이 장마감 후 ~15시간 NaN인 문제 대응 (데이터 로딩 전용, 신호 로직 무관).
+    일봉이 NaN인 날짜를 5분봉의 정규장 마지막 바(15:55 ET)로 채운다. 장중(미마감) 날짜는 채우지 않는다."""
+    try:
+        import yfinance as yf
+        r5 = yf.download(tickers, period="5d", interval="5m", auto_adjust=True,
+                         progress=False, group_by="column")
+        c5 = r5["Close"] if isinstance(r5.columns, pd.MultiIndex) else r5
+        if c5.empty:
+            return close
+        idx = c5.index
+        idx = idx.tz_localize("UTC") if idx.tz is None else idx
+        c5.index = idx.tz_convert("America/New_York")
+        mins = c5.index.hour * 60 + c5.index.minute
+        c5 = c5[(mins >= 570) & (mins <= 955)]          # 09:30 ~ 15:55 ET 바 (정규장)
+        for day, g in c5.groupby(c5.index.date):
+            ts = pd.Timestamp(day)
+            last_bar = g.index[-1].hour * 60 + g.index[-1].minute
+            if last_bar < 955:                           # 아직 장 마감 전 → 채우지 않음
+                continue
+            vals = g.ffill().iloc[-1]
+            if ts not in close.index:
+                close.loc[ts] = vals
+            else:
+                for t in tickers:
+                    if pd.isna(close.at[ts, t]):
+                        close.at[ts, t] = vals[t]
+        close = close.sort_index()
+    except Exception:
+        pass
+    return close
+
+
 def load_prices(lev: str, ref: str, start: str = "2009-01-01") -> pd.DataFrame:
     """종가 DataFrame[ref, lev, GLD] — 세 종목 모두 값이 있는 날만."""
     import yfinance as yf
     raw = yf.download([ref, lev, "GLD"], start=start, auto_adjust=True,
                       progress=False, group_by="column")
     close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
-    close = close[[ref, lev, "GLD"]].dropna()
+    close = close[[ref, lev, "GLD"]].copy()
     close.index = pd.to_datetime(close.index).tz_localize(None)
+    close = fill_close_from_intraday(close, [ref, lev, "GLD"]).dropna()
     return close
 
 
@@ -437,7 +471,8 @@ def tomorrow_outlook(lev: str, algo: str = ALGO_BATA, prices: pd.DataFrame | Non
         else:
             add(f"RSI ≤ {p.a_rebuy:g}", _rsi_trigger_price(c, ag, al, p.a_rebuy), "레버리지 100% 재매수")
     else:
-        add(f"{p.ref} 종가 > 100일선", x100, "GLD 매도 → 레버리지 전량 매수")
+        add(f"{p.ref} 종가 > 100일선", x100,
+            "GLD 매도 → 레버리지 전량 매수" if state == "SAFE_GLD" else "상승기 전환 (보유 유지)")
         if state == "SAFE_GLD":
             if rising:
                 add(f"RSI ≤ {p.b_buy:g} (눌림목 B)", _rsi_trigger_price(c, ag, al, p.b_buy), "레버리지 매수")

@@ -1,6 +1,6 @@
 {
-  "total_visits": 430,
-  "total_logins": 16,
+  "total_visits": 828,
+  "total_logins": 41,
   "login_events": [
     {
       "email": "hongryong.cho@gmail.com",
@@ -65,6 +65,119 @@
     {
       "email": "hongryong.cho@gmail.com",
       "timestamp": "2026-06-29T12:44:18"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-10-22T12:09:34"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-10-28T10:26:34"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-11-01T20:22:47"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-11T14:06:03"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-11T14:11:17"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-12T12:18:05"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-12T12:20:54"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-12T12:22:21"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-13T12:17:42"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-13T12:20:01"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-13T17:36:12"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-14T15:43:48"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-14T17:48:41"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-14T17:53:36"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-15T10:32:45"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-16T13:57:56"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-16T14:20:22"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-17T09:51:55"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-17T10:26:34"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-17T10:27:09"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-17T17:13:37"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-19T18:48:16"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-20T20:40:59"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-22T10:10:26"
+    },
+    {
+      "email": "hongryong.cho@gmail.com",
+      "timestamp": "2026-12-22T10:16:55"
     }
-  ]
+  ],
+  "daily_visits": {
+    "2026-12-12": 2,
+    "2026-12-13": 5,
+    "2026-12-14": 7,
+    "2026-12-15": 3,
+    "2026-12-16": 3,
+    "2026-12-17": 16,
+    "2026-12-18": 6,
+    "2026-12-19": 4,
+    "2026-12-20": 1,
+    "2026-12-21": 10,
+    "2026-12-22": 12
+  }
 }

@@ -12,6 +12,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import bata_algo as ba
+import bata_plus as bp
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -20,7 +21,24 @@ def _prices(lev: str) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def _plus_px() -> pd.DataFrame:
+    return bp.load_prices()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _sim_plus():
+    return bp.backtest_frame(_plus_px())
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _today_plus() -> dict:
+    return bp.today_signal(_plus_px())
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def _sim(lev: str, algo: str):
+    if algo == bp.ALGO_NAME:
+        return _sim_plus()
     return ba.simulate(lev, algo, prices=_prices(lev))
 
 
@@ -33,7 +51,7 @@ def _outlook(lev: str, algo: str) -> dict:
 def _today(lev: str, algo: str) -> dict:
     return ba.today_signal(lev, algo, prices=_prices(lev))
 
-ALL_ALGOS = ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱"]
+ALL_ALGOS = ["RSI(2)+F&G+QQQ가드 (현재)", "바타매매법", "바타+RSI 교차", "바타 리밸런싱", bp.ALGO_NAME]
 PERIODS = ["1Y", "3Y", "5Y", "전체"]
 
 
@@ -64,6 +82,11 @@ def _equity_bata(ticker: str) -> dict:
     for a in ba.BT_ALGOS:
         d, _ = _sim(ticker, a)
         out[a] = d.set_index("날짜")["equity"].astype(float)
+    try:
+        d, _ = _sim_plus()
+        out[bp.ALGO_NAME] = d.set_index("날짜")["equity"].astype(float)
+    except Exception as e:
+        st.warning(f"바타 플러스 로딩 실패: {e}")
     return out
 
 
@@ -242,9 +265,86 @@ def _trigger_html(lev: str, o: dict) -> str:
             + "".join(rows) + "</table>")
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _last_close(tk: str) -> dict | None:
+    """종목별 마지막 확정 종가와 전일 대비 등락율 (일봉 NaN 제외)."""
+    import yfinance as yf
+    raw = yf.download(tk, period="15d", auto_adjust=False, progress=False, group_by="column")
+    c = (raw["Close"][tk] if isinstance(raw.columns, pd.MultiIndex) else raw["Close"])
+    c = c.to_frame(tk)
+    c.index = pd.to_datetime(c.index).tz_localize(None)
+    # 일봉 NaN(장마감 직후 yfinance 지연)은 5분봉 마지막 바로 보완
+    c = ba.fill_close_from_intraday(c, [tk])[tk].dropna()
+    if len(c) < 2:
+        return None
+    return {"date": pd.Timestamp(c.index[-1]), "close": float(c.iloc[-1]), "chg": float(c.iloc[-1] / c.iloc[-2] - 1) * 100}
+
+
+def _close_line(tk: str) -> str:
+    try:
+        x = _last_close(tk)
+        if not x:
+            return ""
+        col = "#22c55e" if x["chg"] >= 0 else "#ef4444"
+        arrow = "▲" if x["chg"] >= 0 else "▼"
+        return (f"전일마감({x['date']:%m/%d}) : <b>&#36;{x['close']:,.2f}</b> "
+                f"<span style='color:{col}'>{arrow} {x['chg']:+.2f}%</span>")
+    except Exception:
+        return ""
+
+
+def _mix_txt(w) -> str:
+    names = ["TQQQ", "SOXL", "GLD"]
+    parts = [f"{n} {v * 100:.0f}%" for n, v in zip(names, w) if v >= 0.005]
+    cash = 1 - float(sum(w))
+    if cash >= 0.005:
+        parts.append(f"현금 {cash * 100:.0f}%")
+    return " · ".join(parts) or "현금 100%"
+
+
+def _plus_box():
+    """⑱ 바타 플러스 — 요약 박스 (TQQQ·바타매매법 박스와 같은 형식: 전일마감 / 오늘 / 내일대응)"""
+    try:
+        s = _today_plus()
+    except Exception as e:
+        st.warning(f"바타 플러스 실패: {e}")
+        return
+    sh = s["shares"]
+    stk = " · ".join(f"{k} {v:,}주" for k, v in sh.items() if v) or "0주"
+    eq = s["equity"]
+    cash_pct = s["cash"] / eq * 100 if eq > 0 else 100.0
+    tags = []
+    if s["dec"]:
+        tags.append("12월필터")
+    if s["soxl"]:
+        tags.append("SOXL전환")
+    if s["vol_cut"]:
+        tags.append(f"변동성×{s['vol_k']:.2f}")
+    st.markdown("**🏆 TQQQ** · 바타 플러스 (⑱)")
+    st.markdown(_close_line("TQQQ"), unsafe_allow_html=True)
+    st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : {stk}) ({cash_pct:.0f}:{100 - cash_pct:.0f})%",
+                unsafe_allow_html=True)
+    st.markdown(f"목표 : <b>{_mix_txt([s['target'][k] for k in ('TQQQ', 'SOXL', 'GLD')])}</b>"
+                + (f" <small>({', '.join(tags)})</small>" if tags else ""), unsafe_allow_html=True)
+    o = s["outlook"]
+    lines = []
+    for key, up in (("ups", True), ("downs", False)):
+        for r in o[key]:
+            dirn = ("<span style='color:#22c55e'>▲ 상승</span>" if up else "<span style='color:#ef4444'>▼ 하락</span>")
+            tr_ = ", ".join(r["trades"][:2]) or "비중 조정"
+            lines.append(f"{dirn} &#36;{r['lev_px']:,.2f} ({r['lev_pct']:+.0f}%) · {tr_} → {_mix_txt(r['w'])}")
+    if o["dec_until"] is not None:
+        lines.insert(0, f"🔒 12월 필터 고정 — {o['dec_until']:%m/%d} 종가에 ⑬ 신호로 복귀 "
+                        f"(현재 ⑬: {ba.STATE_KO.get(s['base_state'], s['base_state'])})")
+    if not lines:
+        lines.append("변화 구간 없음 (±20% 이내)")
+    st.markdown("내일대응 :<br>" + "<br>".join(lines), unsafe_allow_html=True)
+    st.caption("TQQQ가 = QQQ 변동의 3배 근사 · QQQ RSI/200일선·변동성 목표 반영")
+
+
 def render_top_summary():
     """오늘의 신호 최상단 — TQQQ 바타매매법 / SOXL RSI(2)+F&G+QQQ가드(현재) 초간단 요약"""
-    cols = st.columns(2)
+    cols = st.columns(3)
     with cols[0], st.container(border=True):
         try:
             tk, algo = "TQQQ", "바타매매법"
@@ -254,6 +354,7 @@ def render_top_summary():
                 f"{tk} {s['shares_L']:,}주" if s["shares_L"] else "",
                 f"GLD {s['shares_G']:,}주" if s["shares_G"] else "") if x) or "0주"
             st.markdown(f"**🏆 {tk}** · {algo}")
+            st.markdown(_close_line(tk), unsafe_allow_html=True)
             st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : {stk}) "
                         f"({s['cash_pct']:.0f}:{s['stock_pct']:.0f})%", unsafe_allow_html=True)
             lines = []
@@ -272,15 +373,22 @@ def render_top_summary():
             from data_loader import load_qqq_guard_signals
             g = next((x for x in load_qqq_guard_signals() if x.get("ticker") == "SOXL"), None)
             st.markdown("**🏆 SOXL** · RSI(2)+F&G+QQQ가드")
+            st.markdown(_close_line("SOXL"), unsafe_allow_html=True)
             if not g:
                 st.warning("SOXL 시트 신호 없음")
             else:
-                held = "보유" in g["current_state"]
+                held = "현금" not in g["current_state"]   # "현금보유" 에도 "보유"가 있어 '현금' 으로 판별
                 st.markdown(f"현재 : **{'📦 주식 보유' if held else '💵 현금 보유'}**")
-                st.markdown(f"오늘대응 :<br>매수 예약가: <b>&#36;{float(g['buy_limit']):,.2f}</b><br>"
-                            f"매도 예약가: <b>&#36;{float(g['sell_limit']):,.2f}</b>", unsafe_allow_html=True)
+                if held:
+                    st.markdown(f"오늘대응 :<br>매도 예약가: <b>&#36;{float(g['sell_limit']):,.2f}</b>",
+                                unsafe_allow_html=True)
+                else:
+                    st.markdown(f"오늘대응 :<br>매수 예약가: <b>&#36;{float(g['buy_limit']):,.2f}</b>",
+                                unsafe_allow_html=True)
         except Exception as e:
             st.warning(f"SOXL 요약 실패: {e}")
+    with cols[2], st.container(border=True):
+        _plus_box()
 
 
 def render_signals():
@@ -372,3 +480,52 @@ def render_rebalance_calc():
     m2.metric("현재 주식 비중", f"{q['cur_pct']:.1f}%")
     m3.metric("매매 후 주식:현금", f"{q['after_pct']:.0f} : {100-q['after_pct']:.0f}")
     st.caption(f"매매 후 예상 현금 ${q['cash_after']:,.0f} · 수수료 0.05% 반영 · 정수 주식 · 종가 체결 가정")
+
+
+def render_plus_signal():
+    """오늘의 신호 — ⑱ 바타 플러스 (TQQQ · SOXL · GLD 목표 비중 + 장치별 상태)"""
+    st.markdown("### 🚀 TQQQ · 바타 플러스 (⑱)")
+    st.caption("⑬ 바타매매법 TQQQ + ① 12월 200일선 필터 + ② 대피 중 저점매수는 SOXL + ③ 변동성 목표 100%(넘친 몫 GLD) · 종가 기준")
+    try:
+        s = _today_plus()
+    except Exception as e:
+        st.warning(f"바타 플러스 신호 계산 실패: {e}")
+        return
+    t, sh, pr = s["target"], s["shares"], s["price"]
+    with st.container(border=True):
+        st.markdown(f"**기준일 {pd.Timestamp(s['date']).strftime('%Y-%m-%d')}** · 현재 상태: **{s['status']}**")
+        (st.warning if s["changed"] else st.info)(
+            f"오늘 행동: **{s['action']}**  (모의 자산 ${s['equity']:,.0f})")
+        c = st.columns(4)
+        for col, name in zip(c, ["TQQQ", "SOXL", "GLD", "현금"]):
+            col.metric(f"목표 {name}", f"{t[name] * 100:.0f}%",
+                       help=(f"보유 {sh[name]:,}주 · 현재가 ${pr[name]:,.2f}" if name in sh else "달러 보관"))
+        st.markdown("**장치 상태**")
+        q, s200 = s["qqq"], s["qqq_sma200"]
+        dec_txt = ("🟠 **12월 필터 작동 중** — 11월 마지막 거래일 기준 "
+                   + ("QQQ > 200일선 → TQQQ 100% 고정" if t["TQQQ"] + t["SOXL"] > 0 else "QQQ ≤ 200일선 → GLD 100% 고정")
+                   + " (12월 마지막 거래일 전날까지, 바타 신호 무시)") if s["dec"] else \
+                  "⚪ 12월 필터 대기 (11월 마지막 거래일 종가에 QQQ > 200일선이면 TQQQ, 아니면 GLD로 12월 고정)"
+        soxl_txt = ("🟠 **SOXL 저점매수 중** — 대피 중 B·C 신호의 레버리지 몫을 SOXL로" if s["soxl"]
+                    else "⚪ SOXL 전환 없음 (대피 중 B 저점매수·C 조기진입 시에만)")
+        if s["rv"] is None:
+            vol_txt = "⚪ 변동성 목표: 데이터 부족"
+        elif t["TQQQ"] + t["SOXL"] + (0 if s["vol_cut"] else 0) == 0 and not s["vol_cut"] and t["GLD"] + t["현금"] >= 0.999:
+            vol_txt = "⚪ 변동성 목표: 레버리지 미보유 구간이라 해당 없음"
+        elif s["vol_cut"]:
+            vol_txt = (f"🟠 **변동성 축소** — 실현변동성 {s['rv'] * 100:.0f}% > 목표 {s['params']['vol_target']:.0f}% "
+                       f"→ 레버리지 ×{s['vol_k']:.2f}, 줄인 몫은 GLD")
+        else:
+            vol_txt = f"🟢 변동성 정상 — 실현변동성 {s['rv'] * 100:.0f}% ≤ 목표 {s['params']['vol_target']:.0f}% (축소 없음)"
+        st.markdown(f"- {dec_txt}\n- {soxl_txt}\n- {vol_txt}")
+        st.markdown(
+            f"**⑬ 바타 기본 상태:** {ba.STATE_KO.get(s['base_state'], s['base_state'])}"
+            + (f" · 사유: {s['why']}" if s["why"] else "")
+            + f"  \nQQQ ${q:,.2f} · 200일선 ${s200:,.2f} ({(q / s200 - 1) * 100:+.1f}%) · "
+              f"100일선 ${s['qqq_sma100']:,.2f} · RSI(14) {s['rsi']:.1f}")
+        lt = s["last_trade"]
+        st.caption("최근 매매: " + ("없음" if not lt else
+                   f"{pd.Timestamp(lt['날짜']).strftime('%Y-%m-%d')} {lt['종목']} {int(lt['수량']):,}주 {lt['구분']} @ ${lt['가격']:,.2f}"))
+        p = s["perf"]
+        st.caption(f"백테스트(2011~, 세후): CAGR {p['cagr']:+.1f}% · MDD {p['mdd']:.1f}%  |  "
+                   "주의: 종가 체결 전제 — 하루 늦게 체결하면 연평균 약 12%p 감소 · 2011~2026 자료로 고른 조합(과최적화 가능성)")

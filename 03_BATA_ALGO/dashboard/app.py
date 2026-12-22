@@ -86,11 +86,12 @@ def render_sidebar():
                 stats = get_stats()
                 st.divider()
                 st.caption("**👑 누적 현황**")
-                col_a, col_b = st.columns(2)
-                with col_a:
-                    st.metric("총 접속", f"{stats['total_visits']:,}회")
+                st.metric("총 접속", f"{stats['total_visits']:,}회")
+                col_b, col_c = st.columns(2)
                 with col_b:
                     st.metric("총 로그인", f"{stats['total_logins']:,}회")
+                with col_c:
+                    st.metric("금일 접속", f"{stats['today_visits']:,}회")
         else:
             render_login_form()
             st.info(

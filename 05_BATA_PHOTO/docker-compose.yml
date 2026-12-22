@@ -4,9 +4,13 @@ services:
     container_name: batagota-immich-server
     restart: unless-stopped
     volumes:
-      - ./data:/data
-      - ./library:/usr/src/app/upload
-      - /etc/localtime:/etc/localtime:ro
+      # 관리 저장소(썸네일 / 트랜스코드 / 프로필 / DB 백업) -> 6TB 이동식 HDD
+      - /Volumes/BATA_PHOTO/immich/library:/usr/src/app/upload
+      # 외부 라이브러리(원본 사진, 읽기 전용) -> 6TB HDD, 계정별 폴더
+      #   /mnt/external/dad, /mnt/external/mom, /mnt/external/chan,
+      #   /mnt/external/ji, /mnt/external/family_shared
+      - /Volumes/BATA_PHOTO/immich/external:/mnt/external:ro
+      # /etc/localtime 마운트 제거: macOS 업데이트 시 경로가 바뀌어 기동 실패 → TZ 환경변수 사용
     env_file:
       - .env
     environment:
@@ -17,6 +21,7 @@ services:
       DB_PASSWORD: immich
       DB_DATABASE_NAME: immich
       REDIS_HOSTNAME: immich-redis
+      TZ: Asia/Seoul
       IMMICH_HOST: 0.0.0.0
       IMMICH_PORT: 2283
       IMMICH_TRUSTED_PROXIES: "172.16.0.0/12"
@@ -29,6 +34,17 @@ services:
     networks:
       - immich-net
 
+  # 얼굴 인식 / 스마트 검색 기능. 서버 이미지 버전과 태그를 맞춰야 하므로
+  # 최초 기동 후 캐시된 서버 버전을 확인하고 같은 태그로 활성화한다.
+  # immich-machine-learning:
+  #   image: ghcr.io/immich-app/immich-machine-learning:release
+  #   container_name: batagota-immich-ml
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./model-cache:/cache
+  #   networks:
+  #     - immich-net
+
   immich-db:
     image: pgvector/pgvector:pg16
     container_name: batagota-immich-db
@@ -39,7 +55,9 @@ services:
       POSTGRES_PASSWORD: immich
       PGDATA: /var/lib/postgresql/data
     volumes:
-      - ./pgdata:/var/lib/postgresql/data
+      # Postgres 데이터 -> named volume (macOS bind-mount은 소유권 문제로 initdb 실패)
+      # named volume도 Docker Desktop VM 디스크(내부 SSD)에 저장됨
+      - immich-pgdata:/var/lib/postgresql/data
     networks:
       - immich-net
 
@@ -53,3 +71,6 @@ services:
 networks:
   immich-net:
     driver: bridge
+
+volumes:
+  immich-pgdata:

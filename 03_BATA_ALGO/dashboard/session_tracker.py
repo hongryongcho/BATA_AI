@@ -18,6 +18,7 @@ _DEFAULT: dict = {
     "total_visits": 0,       # 신규 세션(브라우저 접속) 누적
     "total_logins": 0,       # 로그인 이벤트 누적
     "login_events": [],      # [{email, timestamp}, ...]
+    "daily_visits": {},      # {"YYYY-MM-DD": 접속수}
 }
 
 
@@ -50,6 +51,12 @@ def record_visit() -> None:
     with _lock:
         data = _load()
         data["total_visits"] += 1
+        today = datetime.now().strftime("%Y-%m-%d")
+        daily = data.setdefault("daily_visits", {})
+        daily[today] = daily.get(today, 0) + 1
+        # 최근 60일만 유지
+        for k in sorted(daily)[:-60]:
+            del daily[k]
         _save(data)
 
 
@@ -84,6 +91,8 @@ def get_stats() -> dict:
     return {
         "total_visits": data["total_visits"],
         "total_logins": data["total_logins"],
+        "today_visits": data.get("daily_visits", {}).get(
+            datetime.now().strftime("%Y-%m-%d"), 0),
         "unique_users": unique_users,
         "unique_user_count": len(unique_users),
         "login_events": list(reversed(events)),   # 최신순
