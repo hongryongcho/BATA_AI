@@ -13,6 +13,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import bata_algo as ba
 import bata_plus as bp
+import rebal_signal as rs
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -428,9 +429,47 @@ def _sim_equity(lev: str, algo: str) -> pd.Series:
     return _pretax(d.set_index("날짜")["equity"].astype(float), tax)
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _sim_rebal():
+    return rs.simulate(_prices("SOXL"))
+
+
+def _rebal_equity() -> pd.Series:
+    d, tr = _sim_rebal()
+    tax = tr[tr["구분"] == "세금"].set_index("날짜")["가격"].astype(float)
+    return _pretax(d.set_index("날짜")["equity"].astype(float), tax)
+
+
+def _rebal_box():
+    """SOXL 리밸런싱 — 백테스트 프로그램 ⑮ RSI rebalance 와 같은 규칙 (매일 비율 맞춤)"""
+    try:
+        s = rs.today(_prices("SOXL"), sim=_sim_rebal())
+    except Exception as e:
+        st.warning(f"SOXL 리밸런싱 실패: {e}")
+        return
+
+    def todo(r: dict) -> str:
+        q = r["qty"]
+        return f"주식 {r['w'] * 100:.0f}% · " + (f"{abs(q):,}주 {'매수' if q > 0 else '매도'}" if q else "매매 없음")
+
+    st.markdown("**🏆 SOXL** · 리밸런싱 (⑮)")
+    st.markdown(_close_line("SOXL"), unsafe_allow_html=True)
+    st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : SOXL {s['shares']:,}주) "
+                f"({s['cash_pct']:.0f}:{100 - s['cash_pct']:.0f})%", unsafe_allow_html=True)
+    st.markdown(f"목표 : <b>주식 {s['target'] * 100:.0f}% · 현금 {100 - s['target'] * 100:.0f}%</b> "
+                f"<small>(RSI(14) {s['rsi']:.1f} · {pd.Timestamp(s['date']):%m/%d} 종가)</small>", unsafe_allow_html=True)
+    lines = [f"지금 가격 그대로면 {todo(s['flat'])}"]
+    for r in s["lines"]:
+        dirn = ("<span style='color:#22c55e'>▲ 상승</span>" if r["pct"] > 0
+                else "<span style='color:#ef4444'>▼ 하락</span>")
+        lines.append(f"{dirn} &#36;{r['px']:,.2f} ({r['pct']:+.0f}%) · RSI {r['rsi']:.0f} → {todo(r)}")
+    st.markdown("내일대응 :<br>" + "<br>".join(lines), unsafe_allow_html=True)
+    st.caption("매일 종가에 비율을 맞춤 · 수량은 \\$10,000 시작 모의 기준 — 내 계좌 수량은 아래 리밸런싱 계산기")
+
+
 def render_top_summary():
-    """오늘의 신호 최상단 — TQQQ 바타매매법 / SOXL RSI(2)+F&G+QQQ가드(현재) 초간단 요약"""
-    cols = st.columns(3)
+    """오늘의 신호 최상단 — TQQQ 바타매매법 / SOXL RSI(2)+F&G+QQQ가드 / 바타 플러스 / SOXL 리밸런싱 초간단 요약"""
+    cols = st.columns(4)
     with cols[0], st.container(border=True):
         try:
             tk, algo = "TQQQ", "바타매매법"
@@ -478,6 +517,9 @@ def render_top_summary():
     with cols[2], st.container(border=True):
         _plus_box()
         _mini_box(lambda: _sim_equity("TQQQ", bp.ALGO_NAME), "mini_eq_plus")
+    with cols[3], st.container(border=True):
+        _rebal_box()
+        _mini_box(_rebal_equity, "mini_eq_rebal")
 
 
 def render_signals():
