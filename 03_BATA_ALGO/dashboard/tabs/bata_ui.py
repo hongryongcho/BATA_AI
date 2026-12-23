@@ -342,6 +342,92 @@ def _plus_box():
     st.caption("TQQQ가 = QQQ 변동의 3배 근사 · QQQ RSI/200일선·변동성 목표 반영")
 
 
+# ── 요약 박스용 미니 자산그래프 + 최근 3개월 월별 수익률 ─────────────
+MINI_MONTHS = 6
+_UP, _DN = "#22c55e", "#ef4444"
+
+
+def _pretax(s: pd.Series, tax: pd.Series) -> pd.Series:
+    """세전 자산 시리즈: 양도세 납부로 줄어든 날을 손실로 보지 않도록 일별 수익률에서 세금을 제외하고
+    다시 이어 붙임. 마지막 값은 현재 자산과 같게 맞춤."""
+    t = tax.groupby(level=0).sum().reindex(s.index).fillna(0.0)
+    idx = ((s + t) / s.shift(1)).fillna(1.0).cumprod()
+    return idx / idx.iloc[-1] * s.iloc[-1]
+
+
+def _equity_guard(ticker: str) -> pd.Series:
+    """RSI(2)+F&G+QQQ가드 세전 자산 시리즈 (구글시트).
+    시트 마지막 행의 total_assets 는 올해 추정 양도세가 미리 차감된 값 →
+    마지막 행만 현금 + 보유수량×종가로 복원하고, 그 추정분은 납부 세금에서 제외."""
+    from data_loader import load_qqq_guard_backtest_data
+    d, _ = load_qqq_guard_backtest_data(ticker)
+    if d is None or d.empty:
+        return pd.Series(dtype=float)
+    d = d.drop_duplicates("날짜", keep="last").set_index("날짜")
+    s = d["total_assets"].astype(float).copy()
+    tax = pd.to_numeric(d["tax_deducted"].astype(str).str.replace(",", ""), errors="coerce").fillna(0.0)
+    last = d.iloc[-1]
+    gross = float(last["cash"]) + float(last["holdings"]) * float(last["close"])
+    if gross > 0:
+        est = max(gross - float(s.iloc[-1]), 0.0)
+        s.iloc[-1] = gross
+        paid = float(tax.iloc[-1]) - est
+        tax.iloc[-1] = paid if paid > 1.0 else 0.0   # 1달러 이하는 시트 반올림 오차
+    return _pretax(s.dropna(), tax)
+
+
+def _monthly_returns(s: pd.Series, n: int = 3) -> list:
+    """최근 n개월 [(월 Period, 수익률%)] — 최신 달부터. 전월 마지막 거래일 자산 대비."""
+    me = s.groupby(s.index.to_period("M")).last()
+    r = (me / me.shift(1) - 1).dropna() * 100
+    return [(p, float(v)) for p, v in r.iloc[-n:][::-1].items()]
+
+
+def _pct_html(v: float) -> str:
+    return f"<b style='color:{_UP if v >= 0 else _DN}'>{v:+.1f}%</b>"
+
+
+def _mini_equity(s: pd.Series, key: str):
+    """박스 하단: 6개월 자산그래프(소형) + 이번달·지난달·지지난달 수익률"""
+    if len(s) < 2:
+        st.caption("자산그래프 데이터 없음")
+        return
+    w = s[s.index >= s.index[-1] - pd.DateOffset(months=MINI_MONTHS)]
+    ret = (w.iloc[-1] / w.iloc[0] - 1) * 100
+    lo, hi = float(w.min()), float(w.max())
+    pad = (hi - lo) * 0.08 or hi * 0.01
+    up = ret >= 0
+    fig = go.Figure(go.Scatter(
+        x=w.index, y=w.values, mode="lines", line=dict(width=2, color=_UP if up else _DN),
+        fill="tozeroy", fillcolor="rgba(34,197,94,.12)" if up else "rgba(239,68,68,.12)",
+        hovertemplate="%{x|%Y-%m-%d}<br>$%{y:,.0f}<extra></extra>"))
+    fig.update_layout(height=120, margin=dict(l=0, r=0, t=4, b=18), showlegend=False, dragmode=False,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    fig.update_yaxes(visible=False, range=[lo - pad, hi + pad], fixedrange=True)
+    fig.update_xaxes(showgrid=False, fixedrange=True, dtick="M1", tickformat="%-m월", tickfont=dict(size=10))
+    st.markdown(f"최근 {MINI_MONTHS}개월 자산(세전) : {_pct_html(ret)} <small>({s.index[-1]:%m/%d} 기준)</small>",
+                unsafe_allow_html=True)
+    st.plotly_chart(fig, use_container_width=True, key=key, config={"displayModeBar": False})
+    st.markdown("월 수익률(세전) : " + " · ".join(
+        f"<span style='white-space:nowrap'>{p.month}월 {_pct_html(v)}</span>"
+        for p, v in _monthly_returns(s)), unsafe_allow_html=True)
+
+
+def _mini_box(load, key: str):
+    """그래프 쪽 오류가 위의 신호 표시를 막지 않도록 분리."""
+    try:
+        _mini_equity(load(), key)
+    except Exception as e:
+        st.caption(f"자산그래프 표시 실패: {e}")
+
+
+def _sim_equity(lev: str, algo: str) -> pd.Series:
+    """바타 계열 세전 자산 시리즈."""
+    d, tr = _sim(lev, algo)
+    tax = tr[tr["구분"] == "세금"].set_index("날짜")["가격"].astype(float)
+    return _pretax(d.set_index("날짜")["equity"].astype(float), tax)
+
+
 def render_top_summary():
     """오늘의 신호 최상단 — TQQQ 바타매매법 / SOXL RSI(2)+F&G+QQQ가드(현재) 초간단 요약"""
     cols = st.columns(3)
@@ -368,6 +454,7 @@ def render_top_summary():
             st.markdown("내일대응 :<br>" + "<br>".join(lines), unsafe_allow_html=True)
         except Exception as e:
             st.warning(f"TQQQ 요약 실패: {e}")
+        _mini_box(lambda: _sim_equity("TQQQ", "바타매매법"), "mini_eq_bata")
     with cols[1], st.container(border=True):
         try:
             from data_loader import load_qqq_guard_signals
@@ -387,8 +474,10 @@ def render_top_summary():
                                 unsafe_allow_html=True)
         except Exception as e:
             st.warning(f"SOXL 요약 실패: {e}")
+        _mini_box(lambda: _equity_guard("SOXL"), "mini_eq_soxl")
     with cols[2], st.container(border=True):
         _plus_box()
+        _mini_box(lambda: _sim_equity("TQQQ", bp.ALGO_NAME), "mini_eq_plus")
 
 
 def render_signals():

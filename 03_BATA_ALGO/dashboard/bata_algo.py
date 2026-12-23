@@ -105,7 +105,7 @@ def load_prices(lev: str, ref: str, start: str = "2009-01-01") -> pd.DataFrame:
 
 
 # ── 바타매매법 상태머신 ──────────────────────────────────────────
-# state: UP_HOLD, UP_HALF(A 1차 매도 후), UP_CASH(A 매도 후 달러 대기),
+# state: UP_HOLD, UP_HALF(A 1차 매도 후 또는 1차 재매수 후), UP_CASH(A 매도 후 달러 대기),
 #        SAFE_GLD, SAFE_B(눌림목), SAFE_C(조기진입)
 _BATA_W = {  # (레버리지, GLD) 목표 비중, 나머지는 달러
     "UP_HOLD": (1.0, 0.0), "UP_HALF": (0.5, 0.0), "UP_CASH": (0.0, 0.0),
@@ -114,7 +114,7 @@ _BATA_W = {  # (레버리지, GLD) 목표 비중, 나머지는 달러
 }
 STATE_KO = {
     "UP_HOLD": "상승기 · 레버리지 100%",
-    "UP_HALF": "상승기 · 과열 1차매도(50%) 보유",
+    "UP_HALF": "상승기 · 레버리지 50% + 달러 (과열매도·재매수 진행 중)",
     "UP_CASH": "상승기 · 과열매도 후 달러 대기",
     "SAFE_GLD": "안전기 · GLD",
     "SAFE_B": "안전기 · 눌림목매수(B) 레버리지",
@@ -133,6 +133,9 @@ def _bata_step(state: str, p: Params, c, s200, s100, s200_20, rsi, rsi_prev) -> 
                 else ("UP_CASH", f"A 과열(RSI {rsi:.0f}≥{p.a_sell:g}) 전량 매도→달러")
         if state == "UP_HALF" and rsi >= p.a_sell:
             return "UP_CASH", f"A 과열 지속(RSI {rsi:.0f}) 잔여 50% 매도→달러"
+        if state == "UP_CASH" and p.a_split and rsi <= p.a_rebuy:
+            # 분할 매도(2칸)였으면 재매수도 2번에 나눠 — RSI 기준 이하인 날마다 한 칸 (백테스트 프로그램과 동일)
+            return "UP_HALF", f"A 재매수 1/2(RSI {rsi:.0f}≤{p.a_rebuy:g}) 레버리지 50%"
         if state in ("UP_CASH", "UP_HALF") and rsi <= p.a_rebuy:
             return "UP_HOLD", f"A 재매수(RSI {rsi:.0f}≤{p.a_rebuy:g}) 레버리지 100%"
         return state, ""
@@ -469,7 +472,8 @@ def tomorrow_outlook(lev: str, algo: str = ALGO_BATA, prices: pd.DataFrame | Non
             add(f"RSI ≥ {p.a_sell:g}", _rsi_trigger_price(c, ag, al, p.a_sell), "잔여 50% 매도 → 달러")
             add(f"RSI ≤ {p.a_rebuy:g}", _rsi_trigger_price(c, ag, al, p.a_rebuy), "레버리지 100% 재매수")
         else:
-            add(f"RSI ≤ {p.a_rebuy:g}", _rsi_trigger_price(c, ag, al, p.a_rebuy), "레버리지 100% 재매수")
+            add(f"RSI ≤ {p.a_rebuy:g}", _rsi_trigger_price(c, ag, al, p.a_rebuy),
+                "레버리지 50% 재매수" if p.a_split else "레버리지 100% 재매수")
     else:
         add(f"{p.ref} 종가 > 100일선", x100,
             "GLD 매도 → 레버리지 전량 매수" if state == "SAFE_GLD" else "상승기 전환 (보유 유지)")
@@ -497,7 +501,7 @@ def tomorrow_outlook(lev: str, algo: str = ALGO_BATA, prices: pd.DataFrame | Non
             w = None
         elif "20% 비중" in a:
             w = 0.2
-        elif "50% 매도" in a and "잔여" not in a:
+        elif ("50% 매도" in a and "잔여" not in a) or "50% 재매수" in a:
             w = 0.5
         elif "매도" in a and "재매수" not in a and "GLD 매도" not in a:
             w = 0.0
