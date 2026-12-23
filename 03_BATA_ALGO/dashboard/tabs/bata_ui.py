@@ -409,9 +409,9 @@ def _mini_equity(s: pd.Series, key: str):
     st.markdown(f"최근 {MINI_MONTHS}개월 자산(세전) : {_pct_html(ret)} <small>({s.index[-1]:%m/%d} 기준)</small>",
                 unsafe_allow_html=True)
     st.plotly_chart(fig, use_container_width=True, key=key, config={"displayModeBar": False})
-    st.markdown("월 수익률(세전) : " + " · ".join(
-        f"<span style='white-space:nowrap'>{p.month}월 {_pct_html(v)}</span>"
-        for p, v in _monthly_returns(s)), unsafe_allow_html=True)
+    mr = list(reversed(_monthly_returns(s)))                              # 오래된 달 → 최근 달
+    st.markdown(f"{','.join(str(p.month) for p, _ in mr)}월수익 : " + " · ".join(
+        f"<span style='white-space:nowrap'>{_pct_html(v)}</span>" for _, v in mr), unsafe_allow_html=True)
 
 
 def _mini_box(load, key: str):
@@ -448,23 +448,41 @@ def _rebal_box():
         st.warning(f"SOXL 리밸런싱 실패: {e}")
         return
 
-    def todo(r: dict) -> str:
-        q = r["qty"]
-        return f"주식 {r['w'] * 100:.0f}% · " + (f"{abs(q):,}주 {'매수' if q > 0 else '매도'}" if q else "매매 없음")
+    def act(q: int) -> str:
+        if not q:
+            return "<span style='opacity:.5'>—</span>"
+        c, w = ("#22c55e", "매수") if q > 0 else ("#ef4444", "매도")
+        return f"<b style='color:{c}'>{w} {abs(q):,}주</b>"
+
+    def row(r: dict, now: bool = False) -> str:
+        pc = "#22c55e" if r["pct"] > 0 else "#ef4444" if r["pct"] < 0 else "inherit"
+        bg = "background:rgba(128,128,128,.15);" if now else ""
+        pct = "현재가" if now else f"{r['pct']:+.0f}%"
+        return (f"<tr style='{bg}'><td style='text-align:right'>&#36;{r['px']:,.2f}</td>"
+                f"<td style='color:{pc}'>{pct}</td><td>{r['rsi']:.0f}</td>"
+                f"<td>{r['w'] * 100:.0f}%</td><td>{act(r['qty'])}</td></tr>")
 
     st.markdown("**🏆 SOXL** · 리밸런싱 (⑮)")
     st.markdown(_close_line("SOXL"), unsafe_allow_html=True)
-    st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : SOXL {s['shares']:,}주) "
-                f"({s['cash_pct']:.0f}:{100 - s['cash_pct']:.0f})%", unsafe_allow_html=True)
+    cp = min(max(s["cash_pct"], 0.0), 100.0)
+    seg = lambda w, bg, t: (f"<div style='width:{w:.1f}%;background:{bg};color:#fff;font-size:.7em;text-align:center;"
+                            f"line-height:16px;overflow:hidden'>{t if w >= 12 else ''}</div>")
+    st.markdown(f"오늘 : **{s['action']}**", unsafe_allow_html=True)
+    st.markdown(
+        "<div style='display:flex;justify-content:space-between;font-size:.82em;margin-top:2px'>"
+        f"<span>&#36;{s['cash']:,.0f}</span><span>SOXL {s['shares']:,}</span></div>"
+        "<div style='display:flex;height:16px;border-radius:4px;overflow:hidden;margin:2px 0 4px'>"
+        f"{seg(cp, '#64748b', f'{cp:.0f}%')}{seg(100 - cp, '#3b82f6', f'{100 - cp:.0f}%')}</div>",
+        unsafe_allow_html=True)
     st.markdown(f"목표 : <b>주식 {s['target'] * 100:.0f}% · 현금 {100 - s['target'] * 100:.0f}%</b> "
                 f"<small>(RSI(14) {s['rsi']:.1f} · {pd.Timestamp(s['date']):%m/%d} 종가)</small>", unsafe_allow_html=True)
-    lines = [f"지금 가격 그대로면 {todo(s['flat'])}"]
-    for r in s["lines"]:
-        dirn = ("<span style='color:#22c55e'>▲ 상승</span>" if r["pct"] > 0
-                else "<span style='color:#ef4444'>▼ 하락</span>")
-        lines.append(f"{dirn} &#36;{r['px']:,.2f} ({r['pct']:+.0f}%) · RSI {r['rsi']:.0f} → {todo(r)}")
-    st.markdown("내일대응 :<br>" + "<br>".join(lines), unsafe_allow_html=True)
-    st.caption("매일 종가에 비율을 맞춤 · 수량은 \\$10,000 시작 모의 기준 — 내 계좌 수량은 아래 리밸런싱 계산기")
+    ten = [r for r in s["lines"] if abs(abs(r["pct"]) - 10) < 0.01]       # ±10% 두 줄만 표시
+    above = [r for r in ten if r["pct"] > 0]
+    below = [r for r in ten if r["pct"] < 0]
+    rows = "".join([row(r) for r in above] + [row(r) for r in below])
+    st.markdown(
+        "내일대응 :<table style='width:100%;font-size:.82em;border-collapse:collapse;margin-top:2px'>"
+        f"{rows}</table>", unsafe_allow_html=True)
 
 
 def render_top_summary():
