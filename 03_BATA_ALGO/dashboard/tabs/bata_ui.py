@@ -303,6 +303,23 @@ def _mix_txt(w) -> str:
     return " · ".join(parts) or "현금 100%"
 
 
+_HOLD_COL = {"현금": "#64748b", "TQQQ": "#ef4444", "SOXL": "#a855f7", "GLD": "#eab308"}   # 전 박스 공통
+
+
+def _hold_bar(cash: float, items: list) -> str:
+    """오늘 보유 현황 막대 — items: [(종목, 주수, 평가액)]. 위: $현금 · 종목 수량 / 아래: 평가액 비율 막대"""
+    parts = [("현금", f"&#36;{max(cash, 0):,.0f}", max(cash, 0.0))]
+    parts += [(n, f"{n} {q:,}", max(v, 0.0)) for n, q, v in items if q]
+    tot = sum(v for _, _, v in parts) or 1.0
+    labels = "".join(f"<span>{t}</span>" for _, t, _ in parts)
+    segs = "".join(
+        f"<div style='width:{v / tot * 100:.1f}%;background:{_HOLD_COL.get(n, '#8b5cf6')};color:#fff;font-size:.7em;"
+        f"text-align:center;line-height:16px;overflow:hidden'>{f'{v / tot * 100:.0f}%' if v / tot >= .12 else ''}</div>"
+        for n, _, v in parts if v > 0)
+    return ("<div style='display:flex;justify-content:space-between;font-size:.82em;margin-top:2px'>" + labels + "</div>"
+            "<div style='display:flex;height:16px;border-radius:4px;overflow:hidden;margin:2px 0 4px'>" + segs + "</div>")
+
+
 def _plus_box():
     """⑱ 바타 플러스 — 요약 박스 (TQQQ·바타매매법 박스와 같은 형식: 전일마감 / 오늘 / 내일대응)"""
     try:
@@ -311,9 +328,6 @@ def _plus_box():
         st.warning(f"바타 플러스 실패: {e}")
         return
     sh = s["shares"]
-    stk = " · ".join(f"{k} {v:,}주" for k, v in sh.items() if v) or "0주"
-    eq = s["equity"]
-    cash_pct = s["cash"] / eq * 100 if eq > 0 else 100.0
     tags = []
     if s["dec"]:
         tags.append("12월필터")
@@ -323,8 +337,8 @@ def _plus_box():
         tags.append(f"변동성×{s['vol_k']:.2f}")
     st.markdown("**🏆 TQQQ** · 바타 플러스 (⑱)")
     st.markdown(_close_line("TQQQ"), unsafe_allow_html=True)
-    st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : {stk}) ({cash_pct:.0f}:{100 - cash_pct:.0f})%",
-                unsafe_allow_html=True)
+    st.markdown(f"오늘 : **{s['action']}**", unsafe_allow_html=True)
+    st.markdown(_hold_bar(s["cash"], [(k, v, v * s["price"][k]) for k, v in sh.items()]), unsafe_allow_html=True)
     st.markdown(f"목표 : <b>{_mix_txt([s['target'][k] for k in ('TQQQ', 'SOXL', 'GLD')])}</b>"
                 + (f" <small>({', '.join(tags)})</small>" if tags else ""), unsafe_allow_html=True)
     o = s["outlook"]
@@ -464,16 +478,8 @@ def _rebal_box():
 
     st.markdown("**🏆 SOXL** · 리밸런싱 (⑮)")
     st.markdown(_close_line("SOXL"), unsafe_allow_html=True)
-    cp = min(max(s["cash_pct"], 0.0), 100.0)
-    seg = lambda w, bg, t: (f"<div style='width:{w:.1f}%;background:{bg};color:#fff;font-size:.7em;text-align:center;"
-                            f"line-height:16px;overflow:hidden'>{t if w >= 12 else ''}</div>")
     st.markdown(f"오늘 : **{s['action']}**", unsafe_allow_html=True)
-    st.markdown(
-        "<div style='display:flex;justify-content:space-between;font-size:.82em;margin-top:2px'>"
-        f"<span>&#36;{s['cash']:,.0f}</span><span>SOXL {s['shares']:,}</span></div>"
-        "<div style='display:flex;height:16px;border-radius:4px;overflow:hidden;margin:2px 0 4px'>"
-        f"{seg(cp, '#64748b', f'{cp:.0f}%')}{seg(100 - cp, '#3b82f6', f'{100 - cp:.0f}%')}</div>",
-        unsafe_allow_html=True)
+    st.markdown(_hold_bar(s["cash"], [("SOXL", s["shares"], s["shares"] * s["close"])]), unsafe_allow_html=True)
     st.markdown(f"목표 : <b>주식 {s['target'] * 100:.0f}% · 현금 {100 - s['target'] * 100:.0f}%</b> "
                 f"<small>(RSI(14) {s['rsi']:.1f} · {pd.Timestamp(s['date']):%m/%d} 종가)</small>", unsafe_allow_html=True)
     ten = [r for r in s["lines"] if abs(abs(r["pct"]) - 10) < 0.01]       # ±10% 두 줄만 표시
@@ -493,13 +499,13 @@ def render_top_summary():
             tk, algo = "TQQQ", "바타매매법"
             s = _today(tk, algo)
             o = _outlook(tk, algo)
-            stk = " · ".join(x for x in (
-                f"{tk} {s['shares_L']:,}주" if s["shares_L"] else "",
-                f"GLD {s['shares_G']:,}주" if s["shares_G"] else "") if x) or "0주"
             st.markdown(f"**🏆 {tk}** · {algo}")
             st.markdown(_close_line(tk), unsafe_allow_html=True)
-            st.markdown(f"오늘 : **{s['action']}** (&#36;{s['cash']:,.0f} : {stk}) "
-                        f"({s['cash_pct']:.0f}:{s['stock_pct']:.0f})%", unsafe_allow_html=True)
+            pxl = _prices(tk).iloc[-1]
+            st.markdown(f"오늘 : **{s['action']}**", unsafe_allow_html=True)
+            st.markdown(_hold_bar(s["cash"], [(tk, s["shares_L"], s["shares_L"] * float(pxl[tk])),
+                                              ("GLD", s["shares_G"], s["shares_G"] * float(pxl["GLD"]))]),
+                        unsafe_allow_html=True)
             lines = []
             for r in o["triggers"]:
                 d = r["레버리지대비"]
