@@ -1,5 +1,5 @@
 """
-매매 입력 탭 — 주식 매매 + 현금 입출금/이체 입력 폼
+매매 입력 탭 — ① 알고리즘으로 시작(매매법·시작일·금액) ② 직접 입력(주식 매매 + 현금 입출금/이체)
 """
 from __future__ import annotations
 
@@ -33,6 +33,12 @@ def render():
         return
 
     st.subheader("매매 입력")
+    mode = st.radio("입력 방식", ["🤖 알고리즘으로 시작", "✍️ 직접 입력"], horizontal=True,
+                    key="entry_mode", label_visibility="collapsed")
+    if mode.startswith("🤖"):
+        from tabs import algo_run_ui
+        algo_run_ui.render(user)
+        return
 
     # ── 계좌 선택 ─────────────────────────────────────────────────
     accounts = get_accounts(user["id"])

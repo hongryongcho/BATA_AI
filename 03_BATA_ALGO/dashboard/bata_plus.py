@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 import bata_algo as ba
+from algo_run import next_session
 
 ASSETS = ["TQQQ", "SOXL", "GLD"]
 PARAMS = dict(use_dec=1, dip_soxl=2, use_vol=1, vol_target=100.0, vol_win=20, band=5.0)
@@ -75,11 +76,11 @@ def target_weights(px: pd.DataFrame, S: pd.DataFrame, prm: dict | None = None):
     fix_now = None
     if p["use_dec"]:
         mo = idx.month
-        nxt = np.r_[mo[1:], 12]
+        nxt = np.r_[mo[1:], next_session(idx[-1].date()).month]      # 마지막 날은 거래일 달력으로 다음 달 여부 판단
         fix = None
         for i in range(n):
             last_nov = mo[i] == 11 and nxt[i] == 12
-            last_dec = mo[i] == 12 and i < n - 1 and nxt[i] != 12   # 자료가 12월 중에 끝나면 고정 유지
+            last_dec = mo[i] == 12 and nxt[i] != 12
             if last_nov:
                 fix = 0 if q.iloc[i] > q200.iloc[i] else 2
             if fix is not None and (last_nov or (mo[i] == 12 and not last_dec)):
@@ -176,7 +177,7 @@ def _state_text(i: pd.Series) -> str:
 
 
 def _next_bday(d: pd.Timestamp) -> pd.Timestamp:
-    return pd.bdate_range(d + pd.Timedelta(days=1), periods=1)[0]
+    return pd.Timestamp(next_session(d.date()))            # 미국 휴장일 제외
 
 
 def outlook(px: pd.DataFrame, prm: dict | None, sim) -> dict:
@@ -219,7 +220,11 @@ def outlook(px: pd.DataFrame, prm: dict | None, sim) -> dict:
                 out.append(f"{t} {'매수' if d > 0 else '매도'} {abs(d):,}주")
         return out
 
-    res = {"ups": [], "downs": [], "dec_until": None, "beta": beta, "td": td}
+    res = {"ups": [], "downs": [], "flat": None, "dec_until": None, "beta": beta, "td": td}
+    w, price, _ = scen(0.0)                       # 가격이 그대로여도 비중이 바뀌는 날 (12월 필터가 시작·종료되는 날 등)
+    if np.abs(w - w0).max() > 0.05:
+        res["flat"] = {"w": w, "trades": trades(w, price)}
+        w0 = w
     for sign, key in ((1, "ups"), (-1, "downs")):
         last = w0
         for i in range(1, 81):

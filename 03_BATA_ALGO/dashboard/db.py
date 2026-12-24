@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS journal (
   strategy TEXT DEFAULT '', resolution TEXT DEFAULT '',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(user_id, entry_date));
+CREATE TABLE IF NOT EXISTS algo_runs (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_id TEXT,
+  name TEXT NOT NULL, algo TEXT NOT NULL, start_date TEXT NOT NULL,
+  capital REAL NOT NULL, tax INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 """
 
 
@@ -88,6 +93,7 @@ def upsert_account(user_id: str, name: str, broker: str = "",
 def delete_account(account_id: str) -> bool:
     try:
         _exec("UPDATE trades SET account_id=NULL WHERE account_id=?", (account_id,))
+        _exec("UPDATE algo_runs SET account_id=NULL WHERE account_id=?", (account_id,))
         _exec("DELETE FROM accounts WHERE id=?", (account_id,))
         return True
     except Exception as e:
@@ -171,6 +177,43 @@ def delete_trade(trade_id: str) -> bool:
         return True
     except Exception as e:
         st.error(f"거래 삭제 실패: {e}")
+        return False
+
+
+# ── 알고리즘 운용 ────────────────────────────────────────────────
+
+def get_algo_runs(user_id: str) -> list[dict]:
+    try:
+        return _rows("SELECT * FROM algo_runs WHERE user_id=? ORDER BY created_at, rowid", (user_id,))
+    except Exception as e:
+        st.error(f"알고리즘 운용 조회 실패: {e}")
+        return []
+
+
+def save_algo_run(user_id: str, name: str, algo: str, start_date: date, capital: float,
+                  tax: bool = False, account_id: str | None = None, run_id: str | None = None) -> str | None:
+    """새로 저장하거나(run_id 없음) 본인 기록을 수정. 저장된 id 반환"""
+    try:
+        if run_id:
+            _exec("UPDATE algo_runs SET name=?, algo=?, start_date=?, capital=?, tax=?, account_id=? "
+                  "WHERE id=? AND user_id=?",
+                  (name, algo, start_date.isoformat(), capital, int(tax), account_id, run_id, user_id))
+            return run_id
+        rid = _id()
+        _exec("INSERT INTO algo_runs (id,user_id,account_id,name,algo,start_date,capital,tax) VALUES (?,?,?,?,?,?,?,?)",
+              (rid, user_id, account_id, name, algo, start_date.isoformat(), capital, int(tax)))
+        return rid
+    except Exception as e:
+        st.error(f"알고리즘 운용 저장 실패: {e}")
+        return None
+
+
+def delete_algo_run(user_id: str, run_id: str) -> bool:
+    try:
+        _exec("DELETE FROM algo_runs WHERE id=? AND user_id=?", (run_id, user_id))
+        return True
+    except Exception as e:
+        st.error(f"알고리즘 운용 삭제 실패: {e}")
         return False
 
 

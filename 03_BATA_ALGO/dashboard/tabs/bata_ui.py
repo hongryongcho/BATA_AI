@@ -343,6 +343,8 @@ def _plus_box():
                 + (f" <small>({', '.join(tags)})</small>" if tags else ""), unsafe_allow_html=True)
     o = s["outlook"]
     lines = []
+    if o.get("flat"):
+        lines.append(f"<b>가격 그대로 마감하면 · {', '.join(o['flat']['trades'][:2]) or '비중 조정'} → {_mix_txt(o['flat']['w'])}</b>")
     for key, up in (("ups", True), ("downs", False)):
         for r in o[key]:
             dirn = ("<span style='color:#22c55e'>▲ 상승</span>" if up else "<span style='color:#ef4444'>▼ 하락</span>")
