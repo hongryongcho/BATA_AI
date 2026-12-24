@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS algo_runs (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_id TEXT,
   name TEXT NOT NULL, algo TEXT NOT NULL, start_date TEXT NOT NULL,
   capital REAL NOT NULL, tax INTEGER DEFAULT 0,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP, end_date TEXT);
 """
 
 
@@ -43,6 +43,13 @@ def _conn() -> sqlite3.Connection:
     c = sqlite3.connect(DB_PATH)
     c.row_factory = sqlite3.Row
     c.executescript(_SCHEMA)
+    if "end_date" not in [r["name"] for r in c.execute("PRAGMA table_info(algo_runs)")]:      # 종료일 칸이 없던 예전 DB
+        try:
+            c.execute("ALTER TABLE algo_runs ADD COLUMN end_date TEXT")
+            c.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e):                 # 다른 접속이 먼저 추가한 경우만 무시
+                raise
     return c
 
 
@@ -191,21 +198,34 @@ def get_algo_runs(user_id: str) -> list[dict]:
 
 
 def save_algo_run(user_id: str, name: str, algo: str, start_date: date, capital: float,
-                  tax: bool = False, account_id: str | None = None, run_id: str | None = None) -> str | None:
+                  tax: bool = False, account_id: str | None = None, run_id: str | None = None,
+                  end_date: date | None = None) -> str | None:
     """새로 저장하거나(run_id 없음) 본인 기록을 수정. 저장된 id 반환"""
+    end = end_date.isoformat() if end_date else None
     try:
         if run_id:
-            _exec("UPDATE algo_runs SET name=?, algo=?, start_date=?, capital=?, tax=?, account_id=? "
+            _exec("UPDATE algo_runs SET name=?, algo=?, start_date=?, capital=?, tax=?, account_id=?, end_date=? "
                   "WHERE id=? AND user_id=?",
-                  (name, algo, start_date.isoformat(), capital, int(tax), account_id, run_id, user_id))
+                  (name, algo, start_date.isoformat(), capital, int(tax), account_id, end, run_id, user_id))
             return run_id
         rid = _id()
-        _exec("INSERT INTO algo_runs (id,user_id,account_id,name,algo,start_date,capital,tax) VALUES (?,?,?,?,?,?,?,?)",
-              (rid, user_id, account_id, name, algo, start_date.isoformat(), capital, int(tax)))
+        _exec("INSERT INTO algo_runs (id,user_id,account_id,name,algo,start_date,capital,tax,end_date) VALUES (?,?,?,?,?,?,?,?,?)",
+              (rid, user_id, account_id, name, algo, start_date.isoformat(), capital, int(tax), end))
         return rid
     except Exception as e:
         st.error(f"알고리즘 운용 저장 실패: {e}")
         return None
+
+
+def set_algo_run_end(user_id: str, run_id: str, end_date: date | None) -> bool:
+    """종료일 지정 (None 이면 종료 취소)"""
+    try:
+        _exec("UPDATE algo_runs SET end_date=? WHERE id=? AND user_id=?",
+              (end_date.isoformat() if end_date else None, run_id, user_id))
+        return True
+    except Exception as e:
+        st.error(f"종료일 저장 실패: {e}")
+        return False
 
 
 def delete_algo_run(user_id: str, run_id: str) -> bool:

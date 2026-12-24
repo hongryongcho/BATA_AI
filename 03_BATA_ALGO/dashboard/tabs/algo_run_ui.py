@@ -14,7 +14,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import algo_run as ar
-from db import get_accounts, get_algo_runs, save_algo_run, delete_algo_run
+from db import get_accounts, get_algo_runs, save_algo_run, set_algo_run_end, delete_algo_run
 
 COL = {"현금": "#64748b", "TQQQ": "#ef4444", "SOXL": "#a855f7", "GLD": "#eab308", "BIL": "#14b8a6", "IEF": "#0ea5e9", "SCHD": "#84cc16"}   # 오늘의 신호 막대와 같은 색
 UP, DN = "#22c55e", "#ef4444"
@@ -65,12 +65,31 @@ def _signals(key: str) -> ar.Signals:
 
 def _run(r: dict) -> ar.Run:
     close, div = _market()
-    return ar.start_run(_signals(r["algo"]), close, div, r["start_date"], float(r["capital"]), tax=bool(r["tax"]))
+    return ar.start_run(_signals(r["algo"]), close, div, r["start_date"], float(r["capital"]), tax=bool(r["tax"]), end=r.get("end_date"))
 
 
 # ── 표시 도우미 ──────────────────────────────────────────────────
 def _usd(v: float) -> str:
     return f"{'-' if v < 0 else ''}&#36;{abs(v):,.0f}"
+
+
+def _end_color(x: ar.Run) -> str:
+    return {"익절": UP, "손절": DN}.get(x.result, "#94a3b8")
+
+
+def _end_problem(start: date, end: date | None) -> str:
+    """종료일이 시작일보다 늦지 않으면 안내 문장"""
+    if end and ar.session_on_or_before(end) <= ar.session_on_or_after(start):
+        return f"종료일은 시작일({ar.session_on_or_after(start)})보다 뒤의 거래일이어야 합니다."
+    return ""
+
+
+def _save_end(user: dict, r: dict, end: date | None):
+    """빠른 종료·종료 취소. 수정 칸에 남은 예전 종료일이 다시 저장되지 않게 입력 상태도 지운다"""
+    if set_algo_run_end(user["id"], r["id"], end):
+        for k in ("hasend", "end"):
+            st.session_state.pop(f"ar_{k}_{r['id']}", None)
+        st.rerun()
 
 
 def _ord_html(orders) -> str:
@@ -158,6 +177,10 @@ def _form(user: dict, accounts: list[dict], cur: dict | None = None):
                           help="이날 종가에 처음 삽니다. 지난 날짜를 넣으면 그날부터 지금까지 굴린 결과가 나옵니다.")
     cap = c2.number_input("시작 금액 ($)", min_value=0.0, value=float(cur["capital"]) if cur else 10000.0, step=1000.0,
                           format="%.0f", key=f"ar_cap_{k}")
+    has_end = c1.checkbox("종료일 정하기", value=bool(cur and cur.get("end_date")), key=f"ar_hasend_{k}",
+                          help="종료일 종가에 모두 팔아 현금으로 바꾸고 세후 수익률을 확정합니다. 비워 두면 계속 운용합니다.")
+    end = c2.date_input("종료일 (미국 날짜)", value=date.fromisoformat(cur["end_date"]) if cur and cur.get("end_date") else ar.last_closed_session(),
+                        min_value=date(2011, 1, 4), key=f"ar_end_{k}") if has_end else None
     c3, c4 = st.columns(2)
     name = c3.text_input("이름 (선택)", value=cur["name"] if cur else "", placeholder="예: 키움 실험 1", key=f"ar_name_{k}")
     ids = [None] + [a["id"] for a in accounts]
@@ -170,9 +193,12 @@ def _form(user: dict, accounts: list[dict], cur: dict | None = None):
         if cap < 100:
             st.error("시작 금액을 $100 이상으로 입력하세요.")
             return
+        if _end_problem(start, end):
+            st.error(_end_problem(start, end))
+            return
         s = ar.session_on_or_after(start)
         rid = save_algo_run(user["id"], name.strip() or f"{ar.ALGOS[algo].name} {ar.ALGOS[algo].lev} {s:%m/%d}", algo, start, cap, tax, acc,
-                            cur["id"] if cur else None)
+                            cur["id"] if cur else None, end)
         if rid:
             if not cur:
                 st.session_state["ar_pick"] = rid
@@ -193,41 +219,35 @@ def render(user: dict):
     except Exception as e:
         st.error(f"시세를 불러오지 못해 계산하지 못했습니다: {e}")
         return
-    msg = ar.stale_text(next(iter(res.values())).last_date)
+    msg = ar.stale_text(next(iter(res.values())).data_date)
     if msg:
         st.warning(msg)
 
+    runs = sorted(runs, key=lambda r: res[r["id"]].ended)            # 운용 중 먼저, 종료는 아래
     if len(runs) > 1:
-        st.markdown("#### 운용 중인 알고리즘")
+        n = sum(x.ended for x in res.values())
+        st.markdown("#### 알고리즘 운용 목록")
+        st.caption(f"운용 중 {len(runs) - n}개 · 종료 {n}개" + (" — 색칠한 줄은 종료된 운용이고, 금액과 수익률은 세후 확정값입니다." if n else ""))
+        colors = [_end_color(res[r["id"]]) if res[r["id"]].ended else "" for r in runs]
         st.dataframe(pd.DataFrame([{
-            "이름": r["name"], "매매법": x.algo.label, "시작일": x.start.isoformat(), "시작 금액": x.capital, "평가금액": x.equity,
+            "이름": r["name"], "상태": x.status, "매매법": x.algo.label, "시작일": x.start.isoformat(),
+            "종료일": x.end.isoformat() if x.end else "", "시작 금액": x.capital, "평가금액": x.equity,
             "수익률(%)": x.ret * 100 if x.started else None, "최대 낙폭(%)": x.mdd * 100 if x.started else None,
-            f"다음 장 {ar.day_text(x.plans[0].date)}": ar.orders_text(x.plans[0].orders) if x.plans[0].date == ar.next_session(x.last_date) else "시작 전"}
+            "다음 장": f"{ar.day_text(x.plans[0].date)} {ar.orders_text(x.plans[0].orders)}" if x.plans else "종료"}
             for r, x in ((r, res[r["id"]]) for r in runs)]).style.format(
-                {"시작 금액": "${:,.0f}", "평가금액": "${:,.0f}", "수익률(%)": "{:+.1f}", "최대 낙폭(%)": "{:.1f}"}, na_rep="시작 전"),
+                {"시작 금액": "${:,.0f}", "평가금액": "${:,.0f}", "수익률(%)": "{:+.1f}", "최대 낙폭(%)": "{:.1f}"}, na_rep="시작 전")
+            .apply(lambda row: [f"background-color:{colors[row.name]}2e" if colors[row.name] else ""] * len(row), axis=1)
+            .map(lambda v: f"color:{UP};font-weight:700" if v == "익절 종료" else f"color:{DN};font-weight:700" if v == "손절 종료" else "", subset=["상태"]),
             hide_index=True, width="stretch")
     ids = [r["id"] for r in runs]
     if st.session_state.get("ar_pick") not in ids:
-        st.session_state["ar_pick"] = ids[-1]
-    names = {r["id"]: f"{r['name']} · {res[r['id']].algo.label}" for r in runs}
+        st.session_state["ar_pick"] = next((i for i in reversed(ids) if not res[i].ended), ids[-1])
+    names = {r["id"]: (f"[{res[r['id']].status}] " if res[r["id"]].end else "") + f"{r['name']} · {res[r['id']].algo.label}" for r in runs}
     pick = st.selectbox("자세히 볼 알고리즘", ids, format_func=lambda i: names[i], key="ar_pick") if len(runs) > 1 else ids[0]
     _detail(user, accounts, next(r for r in runs if r["id"] == pick), res[pick])
 
 
-def _detail(user, accounts, r: dict, x: ar.Run):
-    st.divider()
-    acc = next((a["name"] for a in accounts if a["id"] == r.get("account_id")), "")
-    st.markdown(f"### {r['name']}")
-    st.caption(f"{x.algo.label} · {x.start} 종가 시작 · 시작 금액 ${x.capital:,.0f}" + (f" · 계좌 {acc}" if acc else "")
-               + (" · 세후" if r["tax"] else " · 세금 빼기 전"))
-    if x.started:
-        m = st.columns(4)
-        m[0].metric("평가금액", f"${x.equity:,.0f}", f"{x.day_ret * 100:+.2f}% (전일 대비)")
-        m[1].metric("시작 후 수익률", f"{x.ret * 100:+.2f}%", f"{'+' if x.equity >= x.capital else '-'}${abs(x.equity - x.capital):,.0f}")
-        m[2].metric(f"{x.algo.lev} 그냥 보유", f"{x.hold_ret * 100:+.2f}%", f"{(x.ret - x.hold_ret) * 100:+.1f}%p 차이")
-        m[3].metric("최대 낙폭", f"{x.mdd * 100:.1f}%")
-        st.markdown(_bar(x), unsafe_allow_html=True)
-    p, q = x.plans
+def _plan_next(x: ar.Run, p: ar.Plan):
     with st.container(border=True):
         st.markdown(f"#### 📌 {'시작하는 날' if not x.started else '다음 장'} {ar.day_text(p.date)} — 할 일")
         st.caption(p.when)
@@ -235,11 +255,49 @@ def _detail(user, accounts, r: dict, x: ar.Run):
         st.markdown(_plan_html(p, x.algo, f"<b>지금 가격</b> <small>({x.algo.lev} &#36;{x.px[x.algo.lev]:,.2f})</small>"), unsafe_allow_html=True)
         for n in p.notes:
             st.caption(n)
+
+
+def _plan_after(x: ar.Run, q: ar.Plan):
     with st.expander(f"🔭 그다음 장 {ar.day_text(q.date)} — 대응", expanded=not x.started):
         st.caption(f"{q.when}  \n앞 장이 지금 가격 그대로 끝났다고 볼 때의 예상입니다. 앞 장이 마감되면 실제 종가로 다시 계산합니다.")
         st.markdown(_plan_html(q, x.algo, "<b>가격 그대로</b>"), unsafe_allow_html=True)
         for n in q.notes:
             st.caption(n)
+
+
+def _ended(x: ar.Run):
+    """종료된 운용: 색 띠 + 세후 확정 수익률"""
+    c, pl = _end_color(x), x.equity - x.capital
+    st.markdown(f"<div style='border-left:6px solid {c};background:{c}22;border-radius:8px;padding:12px 16px;margin:4px 0 12px'>"
+                f"<b style='color:{c};font-size:1.15em'>🏁 {x.result} 종료</b> &nbsp; {x.end} 종가에 모두 현금으로 바꿨습니다 · "
+                f"{(x.end - x.start).days:,}일 운용<br><span style='font-size:1.5em;font-weight:700;color:{c}'>{x.ret * 100:+.2f}%</span> "
+                f"&nbsp;확정 수익률 (세후)</div>", unsafe_allow_html=True)
+    m = st.columns(4)
+    m[0].metric("최종 금액 (세후)", f"${x.equity:,.0f}", f"{'+' if pl >= 0 else '-'}${abs(pl):,.0f}")
+    m[1].metric("뺀 양도세 합계", f"${x.tax_paid:,.0f}", f"종료 정산 ${x.end_tax:,.0f}", delta_color="off")
+    m[2].metric(f"{x.algo.lev} 그냥 보유 (세후)", f"{x.hold_ret * 100:+.2f}%", f"{(x.ret - x.hold_ret) * 100:+.1f}%p 차이")
+    m[3].metric("최대 낙폭", f"{x.mdd * 100:.1f}%")
+    st.caption("양도세는 해마다 실현이익의 22%로 단순 계산했습니다 (기본공제 미반영). 그래프는 종료 정산 세금을 빼기 전 금액입니다.")
+
+
+def _detail(user, accounts, r: dict, x: ar.Run):
+    st.divider()
+    acc = next((a["name"] for a in accounts if a["id"] == r.get("account_id")), "")
+    st.markdown(f"### {r['name']}")
+    st.caption(f"{x.algo.label} · {x.start} 종가 시작 · 시작 금액 ${x.capital:,.0f}" + (f" · 계좌 {acc}" if acc else "")
+               + (f" · {x.end} 종가 종료" if x.ended else f" · {x.end} 종료 예정" if x.end else "")
+               + (" · 세후" if r["tax"] or x.ended else " · 세금 빼기 전"))
+    if x.ended:
+        _ended(x)
+    elif x.started:
+        m = st.columns(4)
+        m[0].metric("평가금액", f"${x.equity:,.0f}", f"{x.day_ret * 100:+.2f}% (전일 대비)")
+        m[1].metric("시작 후 수익률", f"{x.ret * 100:+.2f}%", f"{'+' if x.equity >= x.capital else '-'}${abs(x.equity - x.capital):,.0f}")
+        m[2].metric(f"{x.algo.lev} 그냥 보유", f"{x.hold_ret * 100:+.2f}%", f"{(x.ret - x.hold_ret) * 100:+.1f}%p 차이")
+        m[3].metric("최대 낙폭", f"{x.mdd * 100:.1f}%")
+        st.markdown(_bar(x), unsafe_allow_html=True)
+    for i, p in enumerate(x.plans):
+        (_plan_next if i == 0 else _plan_after)(x, p)
     if x.started:
         _chart(x, r["id"])
         with st.expander(f"🧾 매매 내역 ({len(x.trades):,}건)"):
@@ -251,10 +309,24 @@ def _detail(user, accounts, r: dict, x: ar.Run):
                              hide_index=True, width="stretch")
             else:
                 st.caption("아직 매매가 없습니다. 매수 신호를 기다리는 중입니다.")
-        if not r["tax"] and x.realized_year > 0:
+        if not x.ended and not r["tax"] and x.realized_year > 0:
             st.caption(f"올해 실현이익 ${x.realized_year:,.0f} — 양도세 22%를 단순 계산하면 약 ${x.realized_year * ar.TAX_RATE:,.0f}입니다 (기본공제 미반영).")
     st.caption("종가에 규칙대로 체결했다고 보고 계산한 값이라 실제 계좌와는 조금 다를 수 있습니다. 투자 권유가 아닙니다.")
-    c1, c2 = st.columns(2)
+    c0, c1, c2 = st.columns(3)
+    with c0.expander("🏁 운용 종료" if not x.end else "↩️ 종료 취소"):
+        if x.end:
+            st.caption("종료일을 지우고 매매법대로 계속 운용한 것으로 다시 계산합니다.")
+            if st.button("종료 취소하고 계속 운용", key=f"ar_reopen_{r['id']}"):
+                _save_end(user, r, None)
+        else:
+            st.caption("이날 종가에 모두 팔아 현금으로 바꾸고(익절·손절) 세후 수익률을 확정합니다. 앞날을 넣으면 그날 종료됩니다.")
+            d = st.date_input("종료일 (미국 날짜)", value=max(ar.last_closed_session(), ar.next_session(x.start)),
+                              min_value=ar.next_session(x.start), key=f"ar_stop_{r['id']}")
+            if st.button("이 날짜로 종료", type="primary", key=f"ar_stopgo_{r['id']}"):
+                if _end_problem(x.start, d):
+                    st.error(_end_problem(x.start, d))
+                else:
+                    _save_end(user, r, d)
     with c1.expander("✏️ 수정"):
         _form(user, accounts, r)
     with c2.expander("🗑️ 삭제"):

@@ -8,6 +8,8 @@
   새로 시작 ① ② ③ ⑤ ⑦ ⑪      그날부터 1회차로 새로 시작한다
   ⑮ RSI rebalance             시작일 종가에 시작 금액의 50% 매수, 다음 거래일부터 RSI(14) 목표 비중
   ⑭ BATA_RSI(2)               현금으로 시작해 매수 신호를 기다린다 (시작일 종가가 신호면 바로 매수). QQQ 급락 쉼은 이어받는다
+종료  종료일 종가에 전량 매도하고, 아직 내지 않은 양도세(실현이익의 22%)를 모두 뺀 세후 금액으로 수익률을 확정한다.
+      종료일이 아직 오지 않았으면 그날까지 계속 운용하고, 그날 할 일을 '전량 매도'로 안내한다
 공통  종가 체결 · 1주 단위 · 수수료 편도 0.05% · 가격은 분할만 반영(배당은 현금 입금) · 양도세는 선택(다음 해 첫 거래일)
 """
 from __future__ import annotations
@@ -144,6 +146,12 @@ def next_session(d: dt.date) -> dt.date:
 
 def session_on_or_after(d: dt.date) -> dt.date:
     return d if is_session(d) else next_session(d)
+
+
+def session_on_or_before(d: dt.date) -> dt.date:
+    while not is_session(d):
+        d -= dt.timedelta(days=1)
+    return d
 
 
 def _dst(d: dt.date) -> bool:
@@ -597,6 +605,10 @@ class Book:
             del self.sh[t], self.basis[t]
         return [Order("매도", t, q, px, why, got - b)]
 
+    def unpaid_tax(self) -> float:
+        """지금 끝낼 때 낼 양도세 — 세금 옵션이 켜져 있으면 지난해까지는 이미 냈으므로 올해분만"""
+        return sum(max(g, 0.0) for y, g in self.gains.items() if not self.tax or y == self.year) * TAX_RATE
+
     def _to(self, target: dict, px, why):
         """목표 수량으로: 줄일 것 먼저 팔고, 그다음 현금 안에서 산다"""
         out = []
@@ -806,6 +818,7 @@ class Plan:
     state: str
     lines: list
     notes: list
+    closing: bool = False    # 종료일 (전량 매도)
 
 
 @dataclass
@@ -814,7 +827,7 @@ class Run:
     start: dt.date               # 실제 시작 거래일
     capital: float
     started: bool
-    last_date: dt.date           # 계산에 쓴 마지막 종가 날짜
+    last_date: dt.date           # 계산에 쓴 마지막 종가 날짜 (종료했으면 종료일)
     hist: pd.DataFrame           # 날짜별 equity·cash·종목별 평가액·hold(같은 돈으로 그냥 보유)
     trades: list                 # dict(date, side, ticker, qty, price, amount, gain, why)
     shares: dict
@@ -830,7 +843,25 @@ class Run:
     tax_paid: float
     state: str
     today: list                  # 마지막 종가일에 나온 주문
-    plans: list
+    plans: list                  # 다음 장, 그다음 장. 종료일 뒤는 없음 (종료했으면 빈 목록)
+    data_date: dt.date = None    # 시세의 마지막 날짜
+    end: dt.date | None = None   # 실제 종료 거래일 (정하지 않았으면 None)
+    ended: bool = False          # 종료일 종가까지 나와 수익률이 확정됨. equity·ret·hold_ret 은 세후
+    gross: float = 0.0           # 종료 정산 세금을 빼기 전 금액
+    end_tax: float = 0.0         # 종료할 때 뺀 양도세
+
+    @property
+    def result(self) -> str:
+        """종료 결과: 익절 / 손절 / 본전 (세후 기준)"""
+        return "익절" if self.ret > 5e-5 else "손절" if self.ret < -5e-5 else "본전"
+
+    @property
+    def status(self) -> str:
+        if self.ended:
+            return f"{self.result} 종료"
+        if self.end:
+            return f"{day_text(self.end)} 종료 예정"
+        return "운용 중" if self.started else "시작 전"
 
 
 def _beta(close, a, b) -> float:
@@ -997,8 +1028,15 @@ def _plan(a, model, book, date: dt.date, row0: dict, fg, first: bool, beta: floa
     return Plan(date, session_text(date), flat, b1.note or s0["state"], lines, notes), m1, b1, row
 
 
+def _closing_plan(book, date: dt.date, px: dict) -> Plan:
+    """종료일 계획: 신호와 상관없이 전량 매도"""
+    od = [Order("매도", t, q, px[t], "운용 종료 · 전량 매도") for t, q in book.sh.items()]
+    return Plan(date, session_text(date), od, "운용 종료일 · 전량 매도" if od else "운용 종료일 · 팔 주식 없음", [],
+                ["종료일에는 매매법 신호와 상관없이 모두 팔아 현금으로 바꾸고, 세후 수익률을 확정해요."], True)
+
+
 def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start, capital: float,
-              fee: float = FEE, tax: bool = False) -> Run:
+              fee: float = FEE, tax: bool = False, end=None) -> Run:
     a = sg.algo
     s_day = session_on_or_after(max(pd.Timestamp(start), MODEL_START, sg.index[0]).date())     # SCHD 는 상장일(2011-10-20)부터
     cols = _cols(a)
@@ -1006,7 +1044,14 @@ def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start,
     book = Book(capital, fee, tax)
     dates = sg.index[sg.index >= pd.Timestamp(s_day)]
     off = len(sg.index) - len(dates)
+    data_date = sg.index[-1].date()
+    e_day = max(session_on_or_before(pd.Timestamp(end).date()), s_day) if end else None
+    ended = bool(e_day and len(dates) and data_date >= e_day)
+    if ended:
+        dates = dates[dates <= pd.Timestamp(e_day)]
+    end_tax = 0.0
     rows, trades, tax_paid, today = [], [], 0.0, []
+    c = c.iloc[:off + len(dates)]
     recs = c.iloc[off:].to_dict("records")
     dv = None if div is None else div.reindex(columns=cols).reindex(dates).fillna(0.0).to_dict("records")
     for i, (d, px) in enumerate(zip(dates, recs)):
@@ -1019,11 +1064,21 @@ def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start,
                 if dv[i][t]:
                     book.cash += q * dv[i][t]
                     trades.append(dict(date=d, side="배당", ticker=t, qty=q, price=dv[i][t], amount=q * dv[i][t], gain=0.0, why="배당 입금"))
-        today = od + book.trade(a, d, px, sg.sig[off + i], i == 0)
+        if ended and i == len(dates) - 1:
+            for t in list(book.sh):
+                od = od + book._sell(t, book.sh[t], px[t], "운용 종료 · 전량 매도")
+            today = od
+        else:
+            today = od + book.trade(a, d, px, sg.sig[off + i], i == 0)
         trades += [dict(date=d, side=o.side, ticker=o.ticker, qty=o.qty, price=o.price, amount=o.qty * o.price, gain=o.gain, why=o.why)
                    for o in today]
         rows.append(dict(equity=book.value(px), cash=book.cash, hold=capital * px[a.lev] / recs[0][a.lev],
                          **{t: book.sh.get(t, 0) * px[t] for t in a.assets}))
+    if ended:
+        end_tax = book.unpaid_tax()
+        if end_tax:
+            trades.append(dict(date=dates[-1], side="세금", ticker="-", qty=0, price=0.0, amount=end_tax, gain=0.0,
+                               why="운용 종료 정산: 아직 내지 않은 실현이익의 22%"))
     hist = pd.DataFrame(rows, index=dates, columns=["equity", "cash", "hold", *a.assets])
     px = {t: float(v) for t, v in c.iloc[-1].items()}
     if len(hist):
@@ -1034,13 +1089,27 @@ def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start,
         hold = float(hist["hold"].iloc[-1] / capital - 1)
     else:
         eq, prev, mdd, hold = float(capital), float(capital), 0.0, 0.0
-    run = Run(a, s_day, float(capital), bool(len(hist)), sg.index[-1].date(), hist, trades, dict(book.sh),
+    gross = eq
+    if ended:                                    # 세후 확정. 비교용 '그냥 보유'도 같은 날 팔아 세금을 낸 값
+        eq, book.cash = eq - end_tax, book.cash - end_tax
+        hold -= max(hold, 0.0) * TAX_RATE
+    last = c.index[-1].date()
+    run = Run(a, s_day, float(capital), bool(len(hist)), last, hist, trades, dict(book.sh),
               {t: book.basis[t] / q for t, q in book.sh.items()}, px, book.cash, eq, eq / capital - 1, eq / prev - 1, mdd, hold,
-              book.gains.get(sg.index[-1].year, 0.0), tax_paid, book.note or sg.sig[-1]["state"], _merge(today), [])
+              book.gains.get(last.year, 0.0), tax_paid + end_tax, "운용 종료" if ended else book.note or sg.sig[-1]["state"], _merge(today), [],
+              data_date, e_day, ended, gross, end_tax)
+    if ended:
+        return run
     beta = _beta(close, "SOXL", "QQQ") if a.kind == "plus" else _beta(close, "SOXX", "QQQ") if a.kind in ("dual", "rot10") else 3.0
     d1 = max(next_session(run.last_date), s_day)
+    if d1 == e_day:
+        run.plans = [_closing_plan(book, d1, px)]
+        return run
     p1, m1, b1, r1 = _plan(a, sg.model, book, d1, px, sg.fg_last, not run.started, beta)
     d2 = next_session(d1)
+    if d2 == e_day:
+        run.plans = [p1, _closing_plan(b1, d2, r1)]
+        return run
     p2, *_ = _plan(a, m1, b1, d2, r1, sg.fg_last, False, beta)
     run.plans = [p1, p2]
     return run
@@ -1048,7 +1117,13 @@ def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start,
 
 def todo(run: Run) -> list[str]:
     """다음 장에 할 일 — 두 화면이 같은 문장을 쓴다"""
+    if not run.plans:
+        return []
     p, a, out = run.plans[0], run.algo, []
+    if p.closing:
+        return ([f"운용 종료일이에요. {orders_text(p.orders)} 주문을 종가에 체결되는 주문(LOC·MOC)으로 넣어 모두 현금으로 바꾸세요.",
+                 "마감되면 세후 수익률이 확정되고 '종료'로 표시돼요."] if p.orders else
+                ["운용 종료일이에요. 팔 주식이 없어 할 일이 없어요. 마감되면 세후 수익률이 확정돼요."])
     c = close_kst(p.date)
     chk = c - dt.timedelta(minutes=10)
     if not run.started:
