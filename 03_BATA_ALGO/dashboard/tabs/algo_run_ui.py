@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import algo_run as ar
 from db import get_accounts, get_algo_runs, save_algo_run, delete_algo_run
 
-COL = {"현금": "#64748b", "TQQQ": "#ef4444", "SOXL": "#a855f7", "GLD": "#eab308"}   # 오늘의 신호 막대와 같은 색
+COL = {"현금": "#64748b", "TQQQ": "#ef4444", "SOXL": "#a855f7", "GLD": "#eab308", "BIL": "#14b8a6", "IEF": "#0ea5e9", "SCHD": "#84cc16"}   # 오늘의 신호 막대와 같은 색
 UP, DN = "#22c55e", "#ef4444"
 
 
@@ -39,13 +39,23 @@ def _market():
     return close, div
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def _fng():
+    """공포·탐욕 지수 — 백테스트 뷰어와 같은 자료: 2011년부터의 CNN 기록(fear_greed_hist.csv) + CNN 최근 값.
+    cache/fng 는 한국 날짜로 적힌 값이 섞여 있어, CNN 에서 받지 못한 날짜를 채울 때만 쓴다."""
+    parts = [pd.read_csv(Path(__file__).resolve().parent.parent / "fear_greed_hist.csv", index_col=0, parse_dates=True)["score"]]
     try:
-        from fear_greed_history import load_fng_history
-        return load_fng_history()
+        import fear_greed_history as fh
+        old = fh._load_cache()
+        if old is not None:
+            parts.append(old[(old.index > parts[0].index[-1]) & (old.index.dayofweek < 5)].astype(float))
+        new = fh._fetch_cnn(start="2021-01-01")
+        if new is not None and len(new):
+            parts.append(new.astype(float))
     except Exception:
-        return None
+        pass
+    s = pd.concat(parts)
+    return s[~s.index.duplicated(keep="last")].sort_index()
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -128,9 +138,19 @@ def _chart(run: ar.Run, key: str):
 def _form(user: dict, accounts: list[dict], cur: dict | None = None):
     """새로 시작 / 수정 공용"""
     k = cur["id"] if cur else "new"
-    keys = list(ar.ALGOS)
-    algo = st.selectbox("매매법", keys, index=keys.index(cur["algo"]) if cur else 0, key=f"ar_algo_{k}",
-                        format_func=lambda x: ar.ALGOS[x].label)
+    M = ar.methods()
+    names, now = list(M), ar.ALGOS[cur["algo"]] if cur else None
+    c1, c2 = st.columns([3, 2])
+    method = c1.selectbox("매매법", names, index=names.index(now.method) if now else 0, key=f"ar_algo_{k}")
+    opts = M[method]
+    if len(opts) > 1:
+        levs = [a.lev for a in opts]
+        lev = c2.radio("종목", levs, index=levs.index(now.lev) if now and now.method == method else 0, horizontal=True,
+                       key=f"ar_lev_{k}_{method}")
+        algo = opts[levs.index(lev)].key
+    else:
+        algo = opts[0].key
+        c2.markdown(f"<small>종목</small><br><b>{' + '.join(t for t in opts[0].assets if t in ('TQQQ', 'SOXL'))}</b>", unsafe_allow_html=True)
     st.caption(ar.ALGOS[algo].desc)
     c1, c2 = st.columns(2)
     dflt = date.fromisoformat(cur["start_date"]) if cur else ar.next_session(ar.last_closed_session())

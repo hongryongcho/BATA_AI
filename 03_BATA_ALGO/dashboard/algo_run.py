@@ -4,7 +4,8 @@
   고칠 때는 한쪽을 고친 뒤 그대로 복사할 것. 다른 프로젝트 파일은 불러오지 않는다 (pandas·numpy 만 사용).
 
 시작 방식 (중간에 시작해도 매매법에 올라탈 수 있게)
-  ⑬ 바타매매법·⑱ 바타 플러스  2011년부터 이어 온 '지금 신호 상태'의 목표 비중을 시작일 종가에 그대로 산다
+  신호형   ⑬ ⑯ ⑰ ⑱ ⑨ ⑩ ⑧   2011년부터 이어 온 '지금 신호 상태'의 비중을 시작일 종가에 그대로 산다
+  새로 시작 ① ② ③ ⑤ ⑦ ⑪      그날부터 1회차로 새로 시작한다
   ⑮ RSI rebalance             시작일 종가에 시작 금액의 50% 매수, 다음 거래일부터 RSI(14) 목표 비중
   ⑭ BATA_RSI(2)               현금으로 시작해 매수 신호를 기다린다 (시작일 종가가 신호면 바로 매수). QQQ 급락 쉼은 이어받는다
 공통  종가 체결 · 1주 단위 · 수수료 편도 0.05% · 가격은 분할만 반영(배당은 현금 입금) · 양도세는 선택(다음 해 첫 거래일)
@@ -20,7 +21,7 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-TICKERS = ["QQQ", "SOXX", "TQQQ", "SOXL", "GLD"]
+TICKERS = ["QQQ", "SOXX", "TQQQ", "SOXL", "GLD", "BIL", "IEF", "SCHD"]
 MODEL_START = pd.Timestamp("2011-01-03")
 FEE, TAX_RATE = 0.0005, 0.22
 
@@ -28,37 +29,66 @@ FEE, TAX_RATE = 0.0005, 0.22
 @dataclass(frozen=True)
 class Algo:
     key: str
+    kind: str            # 계산 방식 (같은 매매법이면 종목이 달라도 같음)
     no: str
     name: str
-    lev: str
-    ref: str
+    lev: str             # 대표 종목 (표의 가격)
+    ref: str             # 신호를 판단하는 종목. lev 와 같으면 그 종목 가격만 보고 판단
     assets: tuple
     desc: str
 
     @property
     def exact(self) -> bool:
         """표의 가격이 '이상·이하' 경계가 아니라 그 가격일 때의 예시인지 (매일 비율을 맞추는 매매법)"""
-        return self.key.startswith("rebal")
+        return self.kind == "rebal"
+
+    @property
+    def method(self) -> str:
+        return f"{self.no} {self.name}"
 
     @property
     def label(self) -> str:
-        return f"{self.no} {self.name} · {self.lev}"
+        return f"{self.no} {self.name} · {'TQQQ+SOXL' if self.kind in ('dual', 'rot10') else self.lev}"
 
 
-ALGOS = {a.key: a for a in (
-    Algo("bata_tqqq", "⑬", "바타매매법", "TQQQ", "QQQ", ("TQQQ", "GLD"),
-         "QQQ 200일선 위에서는 TQQQ, 아래에서는 GLD. 과열이면 두 번에 나눠 팔고 달러로 보관해요."),
-    Algo("rsi2_soxl", "⑭", "BATA_RSI(2)+F&G+QQQ가드", "SOXL", "QQQ", ("SOXL",),
-         "SOXL 이 이틀 급락하면 전액 사고, 반등하면 전부 팔아요. 쉬는 동안은 현금이에요."),
-    Algo("plus", "⑱", "바타 플러스", "TQQQ", "QQQ", ("TQQQ", "SOXL", "GLD"),
-         "바타매매법에 12월 필터, 저점매수 SOXL, 변동성 조절을 더한 방식이에요."),
-    Algo("rebal_soxl", "⑮", "RSI rebalance", "SOXL", "SOXL", ("SOXL",),
-         "RSI(14)가 30 이하면 주식 100%, 40 이상이면 20%. 매일 종가에 비율만 맞춰요."),
-    Algo("bata_soxl", "⑬", "바타매매법", "SOXL", "SOXX", ("SOXL", "GLD"),
-         "SOXX 200일선 위에서는 SOXL, 아래에서는 GLD. 과열이면 한 번에 팔고 달러로 보관해요."),
-    Algo("rebal_tqqq", "⑮", "RSI rebalance", "TQQQ", "TQQQ", ("TQQQ",),
-         "RSI(14)가 30 이하면 주식 100%, 40 이상이면 20%. 매일 종가에 비율만 맞춰요."),
-)}
+def _algos():
+    X = {"TQQQ": "QQQ", "SOXL": "SOXX"}
+    out = []
+
+    def add(kind, no, name, desc, levs=("TQQQ", "SOXL"), own=False, extra=(), keys=None):
+        for i, t in enumerate(levs):
+            out.append(Algo(keys[i] if keys else f"{kind}_{t.lower()}", kind, no, name, t, t if own else X.get(t, "QQQ"),
+                            tuple(dict.fromkeys((t,) + tuple(extra))), desc))
+    add("bata", "⑬", "바타매매법", "기준 지수(QQQ·SOXX)가 200일선 위면 레버리지, 아래면 GLD. 과열이면 팔고 달러로 보관해요. TQQQ는 두 번에 나눠 팔아요.", extra=("GLD",))
+    add("rsi2", "⑭", "BATA_RSI(2)+F&G+QQQ가드", "이틀 급락하면 전액 사고, 반등하면 전부 팔아요. 쉬는 동안은 현금이에요. TQQQ는 15% 수익이면 바로 팔아요.", ("SOXL", "TQQQ"))
+    add("plus", "⑱", "바타 플러스", "바타매매법에 12월 필터, 저점매수 SOXL, 변동성 조절을 더한 방식이에요.", ("TQQQ",), extra=("SOXL", "GLD"), keys=("plus",))
+    add("rebal", "⑮", "RSI rebalance", "RSI(14)가 30 이하면 주식 100%, 40 이상이면 20%. 매일 종가에 비율만 맞춰요.", ("SOXL", "TQQQ"), own=True)
+    add("hybrid", "⑯", "바타↔RSI 교차", "바타매매법으로 가다가 레버리지를 다 팔면 RSI rebalance로 넘기고, 반등하면 바타로 돌아와요.")
+    add("rot10", "⑰", "TQQQ·SOXL RSI 로테이션", "QQQ RSI가 낮으면 SOXL, 높으면 TQQQ 비중을 늘려요. 하락장에는 GLD로 피하고 변동성이 크면 줄여요.", ("TQQQ",),
+        extra=("SOXL", "GLD", "BIL"), keys=("rot10",))
+    add("infinite", "⑪", "무한매수법 V3.0", "시작 금액을 20번에 나눠 매일 사고, 평단보다 오르면 나눠 팔아요.", own=True)
+    add("scale", "③", "분할매수·분할매도", "시작가에서 10%씩 내릴 때마다 5번에 나눠 사고, 평단에서 10%씩 오를 때마다 나눠 팔아요.", own=True)
+    add("trend", "⑨", "추세추종·이동평균", "기준 지수가 200일선 위면 레버리지, 아래면 단기채(BIL)를 들고 있어요.", extra=("BIL",))
+    add("meanrev", "⑩", "평균회귀 (RSI·볼린저)", "기준 지수가 과매도면 레버리지를 사고, 과매수면 팔아 단기채(BIL)로 옮겨요.", extra=("BIL",))
+    add("dual", "⑧", "듀얼 모멘텀", "매달 마지막 거래일에 1년 수익률이 더 좋은 쪽(TQQQ·SOXL)을 골라요. 둘 다 약하면 중기채(IEF)예요.", ("TQQQ",),
+        extra=("SOXL", "IEF", "BIL"), keys=("dual",))
+    add("buyhold", "①", "바이앤홀드", "첫날 전액 사서 계속 들고 있어요.", own=True)
+    add("dca", "②", "적립식 투자", "시작 금액을 24번으로 나눠 매달 첫 거래일에 사요.", own=True)
+    add("schd", "⑤", "리밸런싱 (SCHD 50:50)", "레버리지와 SCHD를 반반 들고, 분기마다 또는 10%p 넘게 벌어지면 다시 맞춰요.", own=True, extra=("SCHD",))
+    add("divgrow", "⑦", "배당성장 (SCHD)", "SCHD를 전액 사요. SCHD를 고르면 배당으로 SCHD를 더 사고, TQQQ·SOXL을 고르면 배당으로 그 종목을 사요.",
+        ("SCHD", "TQQQ", "SOXL"), own=True, extra=("SCHD",))
+    return {a.key: a for a in out}
+
+
+ALGOS = _algos()
+
+
+def methods() -> dict:
+    """화면용: 매매법 → 고를 수 있는 종목별 항목"""
+    m: dict[str, list[Algo]] = {}
+    for a in ALGOS.values():
+        m.setdefault(a.method, []).append(a)
+    return m
 
 
 # ══════════════════════════════ 미국 증시 달력 · 한국 시각 ══════════════════════════════
@@ -178,6 +208,15 @@ class Ref:
     def sma(self, k: int, back: int = 0) -> float:
         end = len(self.tail) - back
         return float("nan") if end < k else math.fsum(self.tail[end - k:end]) / k
+
+    def boll(self, k: int = 20, w: float = 2.0) -> tuple:
+        if len(self.tail) < k:
+            return float("nan"), float("nan")
+        x = np.array(self.tail[-k:]); m, s = float(x.mean()), float(x.std(ddof=1))
+        return m - w * s, m + w * s
+
+    def mom(self, k: int = 252) -> float:
+        return self.tail[-1] / self.tail[-1 - k] - 1 if len(self.tail) > k else float("nan")
 
     def price_at(self, target: float) -> float:
         """다음 종가가 얼마여야 RSI 가 target 이 되는지"""
@@ -299,11 +338,12 @@ class RebalModel:
                     why=f"RSI {r:.0f} → 주식 {w * 100:.0f}%")
 
 
-RSI2 = dict(buy=15.0, sell=90.0, greed=90, fear=25, crash=-0.05, rest=10, gc_days=12)
+RSI2 = {"SOXL": dict(buy=15.0, sell=90.0, target=0.0), "TQQQ": dict(buy=15.0, sell=75.0, target=15.0)}
+GREED, FEAR, CRASH, REST_DAYS, GC_DAYS = 90, 25, -0.05, 10, 12
 
 
 class Rsi2Model:
-    """⑭ SOXL — 보유 여부에 따른 판단은 장부(Book)가 한다"""
+    """⑭ — 보유 여부에 따른 판단은 장부(Book)가 한다"""
     def __init__(self, lev):
         self.lev, self.s, self.q, self.rest, self.gc = lev, Ref(2), Ref(14), None, False
 
@@ -311,9 +351,9 @@ class Rsi2Model:
         prev = self.q.last if self.q.tail else None
         self.s, self.q = self.s.ext(row[self.lev]), self.q.ext(row["QQQ"])
         chg = row["QQQ"] / prev - 1 if prev else 0.0
-        crash = chg <= RSI2["crash"]
+        crash = chg <= CRASH
         if crash:
-            self.rest = date + pd.Timedelta(days=RSI2["rest"])
+            self.rest = date + pd.Timedelta(days=REST_DAYS)
         gc = self.q.sma(50) > self.q.sma(200)
         new, self.gc = gc and not self.gc, gc
         fg = 50 if fg != fg else int(round(fg))
@@ -321,10 +361,156 @@ class Rsi2Model:
                     state=f"RSI(2) {self.s.rsi:.0f} · F&G {fg}", why="")
 
 
+class TrendModel:
+    """⑨ — 기준 지수 200일선 위 레버리지 / 아래 BIL"""
+    def __init__(self, lev, ref):
+        self.lev, self.ref, self.q, self.up = lev, ref, Ref(14), None
+
+    def step(self, date, row, fg):
+        self.q = self.q.ext(row[self.ref])
+        up = self.q.last > self.q.sma(200)
+        ch, self.up = up != self.up, up
+        return dict(w={self.lev if up else "BIL": 1.0}, force=ch, band=None, state=f"{self.ref} 200일선 {'위' if up else '아래'}",
+                    why=(f"{self.ref} 200일선 {'위로 올라감' if up else '아래로 내려감'}" if ch else ""))
+
+
+class MeanRevModel:
+    """⑩ — RSI(14) 30·70 또는 볼린저밴드(20, 2σ) 이탈"""
+    def __init__(self, lev, ref):
+        self.lev, self.ref, self.q, self.on = lev, ref, Ref(14), None
+
+    def step(self, date, row, fg):
+        self.q = self.q.ext(row[self.ref])
+        if date < MODEL_START:
+            return dict(w={}, force=False, band=None, state="", why="")
+        c, r, (lo, hi), why, prev = self.q.last, self.q.rsi, self.q.boll(), "", self.on
+        if self.on is None:
+            self.on = False
+        elif not self.on and (r < 30 or c < lo):
+            self.on, why = True, "과매도 매수 (RSI 30 아래 또는 볼린저 하단)"
+        elif self.on and (r > 70 or c >= hi):
+            self.on, why = False, "과매수 매도 (RSI 70 위 또는 볼린저 상단)"
+        return dict(w={self.lev if self.on else "BIL": 1.0}, force=self.on != prev, band=None,
+                    state=f"{self.ref} RSI {r:.0f} · {'과매수까지 보유' if self.on else '과매도 대기 (BIL)'}", why=why)
+
+
+class DualModel:
+    """⑧ — 매달 마지막 거래일에 QQQ·SOXX 12개월 수익률 비교"""
+    def __init__(self):
+        self.r, self.cur = {t: Ref(14) for t in ("QQQ", "SOXX", "BIL")}, None
+
+    def step(self, date, row, fg):
+        self.r = {t: x.ext(row[t]) for t, x in self.r.items()}
+        why, prev = "", self.cur
+        if date >= MODEL_START and (self.cur is None or next_session(date.date()).month != date.month):
+            q, x, b = (self.r[t].mom() for t in ("QQQ", "SOXX", "BIL"))
+            best, bm = ("TQQQ", q) if q >= x else ("SOXL", x)
+            self.cur = best if bm > b else "IEF"
+            why = f"1년 수익률 QQQ {q * 100:+.0f}% · SOXX {x * 100:+.0f}% → {self.cur}"
+        q, x = self.r["QQQ"].mom(), self.r["SOXX"].mom()
+        return dict(w={self.cur: 1.0} if self.cur else {}, force=self.cur != prev, band=None,
+                    state=f"{self.cur} 보유 · 1년 수익률 QQQ {q * 100:+.0f}% · SOXX {x * 100:+.0f}%", why=why if self.cur != prev else "")
+
+
+class HybridModel:
+    """⑯ — ⑬ 로 가다가 현금화하면 ⑮(④ 빠른 매도), 레버리지 RSI 가 X 이상 & 바타 보유 신호면 ⑬ 으로"""
+    BACK = {"TQQQ": 50.0, "SOXL": 65.0}
+
+    def __init__(self, lev, ref):
+        self.lev, self.b, self.q = lev, BataModel(lev, ref), Ref(14)
+        self.rsi_mode, self.f, self.fast = False, 1.0, False
+
+    def step(self, date, row, fg):
+        self.b = copy.copy(self.b)
+        s = self.b.step(date, row, fg)
+        self.q = self.q.ext(row[self.lev])
+        x = self.q.rsi
+        self.fast = True if x <= 30 else False if x >= 55 else self.fast
+        if date < MODEL_START:
+            return dict(w={}, force=False, band=None, state="", why="")
+        f, prev, why, force = s["w"][self.lev], self.f, s["why"], False
+        if not self.rsi_mode:
+            if f <= 0:
+                self.rsi_mode, why = True, f"{s['why'] or '바타 현금화'} → RSI rebalance로 전환"
+            else:
+                force = f != prev
+        elif x >= self.BACK[self.lev] and f > 0:
+            self.rsi_mode, force, why = False, True, f"RSI {x:.0f} · 바타 보유 신호 → 바타매매법으로 복귀"
+        else:
+            why = ""
+        self.f = f
+        if not self.rsi_mode:
+            return dict(w={self.lev: f}, force=force, band=None, state=f"바타 구간 · {s['state']}", why=why)
+        hi = 35.0 if self.fast else 40.0
+        w = 1.0 if x <= 30 else 0.2 if x >= hi else 1.0 - 0.8 * (x - 30) / (hi - 30)
+        return dict(w={self.lev: w}, daily=True, state=f"RSI 구간 · RSI(14) {x:.1f} · 목표 주식 {w * 100:.0f}%",
+                    why=why or f"RSI {x:.0f} → 주식 {w * 100:.0f}%")
+
+
+class Rot10Model:
+    """⑰ — QQQ RSI 비율 + 종목별 대피 + 저점매수 + 과열 덜기 + 변동성 목표 60%"""
+    def __init__(self):
+        self.q, self.x, self.px, self.ret = Ref(14), Ref(14), None, ()
+        self.onq = self.onx = True
+        self.dip = self.trim = False
+
+    @staticmethod
+    def _regime(on, r):
+        return not r.last < r.sma(200) if on else r.last > r.sma(100)
+
+    def step(self, date, row, fg):
+        self.q, self.x = self.q.ext(row["QQQ"]), self.x.ext(row["SOXX"])
+        if date < MODEL_START:
+            return dict(w={}, force=False, band=5.0, state="", why="")
+        self.onq, self.onx = self._regime(self.onq, self.q), self._regime(self.onx, self.x)
+        r = self.q.rsi
+        t = min(1.0, max(0.0, (r - 30) / 50))
+        a, b, g, c = t if self.onq else 0.0, 1 - t if self.onx else 0.0, 0.0, 0.0
+        if not self.onq:
+            if r <= 35 and self.q.sma(200) > self.q.sma(200, 20):
+                self.dip = True
+            if r >= 45:
+                self.dip = False
+            if self.dip:
+                a, b = t, 1 - t
+        self.trim = True if r >= 80 else False if r <= 45 else self.trim
+        if self.trim and self.onq:
+            a, b = a / 2, b / 2
+            c = 1 - a - b
+        px = (row["TQQQ"], row["SOXL"])
+        if self.px:
+            self.ret = self.ret[-19:] + ((px[0] / self.px[0] + px[1] / self.px[1]) / 2 - 1,)
+        self.px, k = px, 1.0
+        if len(self.ret) == 20:
+            rv = float(np.std(self.ret, ddof=1) * math.sqrt(252))
+            k = min(1.0, 0.6 / rv) if rv > 0 else 1.0
+            g += (a + b) * (1 - k)
+            a, b = a * k, b * k
+        g += max(0.0, 1 - a - b - g - c)
+        w = dict(TQQQ=a, SOXL=b, GLD=g, BIL=c)
+        tags = [f"QQQ RSI {r:.0f}"] + ["QQQ 대피"] * (not self.onq) + ["SOXX 대피"] * (not self.onx) \
+            + ["저점매수"] * (self.dip and not self.onq) + ["과열 덜기"] * (self.trim and self.onq) + [f"변동성 조절 ×{k:.2f}"] * (k < 0.995)
+        return dict(w=w, force=False, band=5.0, state=" · ".join(tags), why="비중 조정 (목표와 5%p 넘게 벌어짐)")
+
+
+class PlainModel:
+    """①②③⑤⑦⑪ — 시장 신호 없이 장부가 스스로 판단. 새 달인지만 알려 준다"""
+    def __init__(self):
+        self.month = None
+
+    def step(self, date, row, fg):
+        new, self.month = self.month != date.month, date.month
+        return dict(new_month=new, state="", why="")
+
+
 def make_model(a: Algo):
-    if a.key.startswith("bata"):
-        return BataModel(a.lev, a.ref)
-    return PlusModel() if a.key == "plus" else RebalModel(a.lev) if a.key.startswith("rebal") else Rsi2Model(a.lev)
+    two = dict(bata=BataModel, trend=TrendModel, meanrev=MeanRevModel, hybrid=HybridModel)
+    if a.kind in two:
+        return two[a.kind](a.lev, a.ref)
+    one = dict(rebal=RebalModel, rsi2=Rsi2Model)
+    if a.kind in one:
+        return one[a.kind](a.lev)
+    return dict(plus=PlusModel, dual=DualModel, rot10=Rot10Model).get(a.kind, PlainModel)()
 
 
 @dataclass
@@ -336,12 +522,19 @@ class Signals:
     fg_last: float
 
 
+def _cols(a: Algo) -> list[str]:
+    return list(dict.fromkeys((a.ref, "QQQ") + (("SOXX",) if a.kind in ("dual", "rot10") else ()) + a.assets))
+
+
 def build_signals(key: str, close: pd.DataFrame, fg: pd.Series | None = None) -> Signals:
     """시장 신호 전체 계산 — 시작일·금액과 무관하므로 매매법마다 한 번만 하면 된다"""
     a = ALGOS[key]
-    cols = list(dict.fromkeys((a.ref, "QQQ") + a.assets))
-    c = close[cols].dropna()
-    c = c[c.index <= pd.Timestamp(close[cols].dropna().index[-1])]
+    cols = _cols(a)
+    # 신호에 쓰는 종목은 레버리지 ETF 상장 전부터 읽어 이동평균·12개월 수익률이 2011년 첫날부터 맞게 나오도록 한다
+    need = ["QQQ", a.ref] + {"dual": ["SOXX", "BIL"], "rot10": ["SOXX"]}.get(a.kind, []) \
+        + (list(a.assets) if a.ref == a.lev or a.kind in ("rsi2", "hybrid") else [])
+    c = close[cols].dropna(subset=list(dict.fromkeys(need)))
+    c = c[(c.index < MODEL_START) | c.notna().all(axis=1)]
     f = pd.Series(float("nan"), index=c.index)
     if fg is not None and len(fg):
         g = fg.dropna().sort_index()
@@ -373,6 +566,9 @@ class Book:
         self.gains: dict[int, float] = {}
         self.year = None
         self.gc_until, self.gc_used, self.gc_new = None, False, False
+        self.entry = 0.0                 # ⑭ 매수가 (수익 목표용)
+        self.v: dict = {}                # 새로 시작하는 매매법의 진행 상태 (회차·평단 기준 등)
+        self.note = ""
 
     def value(self, px) -> float:
         return self.cash + sum(q * px[t] for t, q in self.sh.items())
@@ -425,22 +621,45 @@ class Book:
         return due, out
 
     def trade(self, a: Algo, date, px, s: dict, first: bool) -> list[Order]:
-        if a.key.startswith("rsi2"):
-            return self._rsi2(a.lev, date, px[a.lev], s)
+        own = getattr(self, f"_{a.kind}", None)
+        if own:
+            return own(a, date, px, s, first)
         eq = self.value(px)
         if s.get("daily"):
             t, p = a.lev, px[a.lev]
-            if first:
+            if first and a.kind == "rebal":
                 return self._buy(t, eq * 0.5 // (p * (1 + self.fee)), p, "시작: 50% 매수")
-            return self._to({t: math.floor(s["w"][t] * eq / p + 1e-9)}, px, s["why"])
+            for k in [k for k in self.sh if k != t]:            # ⑯ 바타에서 넘어온 GLD 정리
+                pre = self._sell(k, self.sh[k], px[k], s["why"])
+                return pre + self._to({t: math.floor(s["w"][t] * self.value(px) / p + 1e-9)}, px, s["why"])
+            return self._to({t: math.floor(s["w"][t] * eq / p + 1e-9)}, px, "시작: 지금 신호 비중으로 매수" if first else s["why"])
         w = {t: s["w"].get(t, 0.0) for t in a.assets}
         far = s["band"] is not None and max(abs(self.sh.get(t, 0) * px[t] / eq - w[t]) for t in w) > s["band"] / 100
         if not (first or s["force"] or far):
             return []
+        if a.kind == "rot10":                      # 백테스트 엔진과 같은 수량 계산 (목표 금액과의 차이만큼)
+            out, why = [], "시작: 지금 신호 비중으로 매수" if first else s["why"]
+            for t in a.assets:
+                d = self.sh.get(t, 0) * px[t] - w[t] * eq
+                if d > 1:
+                    out += self._sell(t, round(d / px[t]), px[t], why)
+            for t in a.assets:
+                d = w[t] * eq - self.sh.get(t, 0) * px[t]
+                if d > 1:
+                    out += self._amt(t, d, px[t], why)
+            return out
         return self._to({t: math.floor(max(eq, 0) * v / (px[t] * (1 + self.fee)) + 1e-9) for t, v in w.items()}, px,
                         "시작: 지금 신호 비중으로 매수" if first else s["why"] or "비중 조정")
 
-    def _rsi2(self, t, date, p, s):
+    def _all(self, t, p, why):
+        return self._buy(t, max(self.cash, 0) // (p * (1 + self.fee)), p, why)
+
+    def _amt(self, t, usd, p, why):
+        return self._buy(t, max(min(usd, self.cash), 0) // (p * (1 + self.fee)), p, why)
+
+    # ---- ⑭
+    def _rsi2(self, a, date, px, s, first):
+        t, p, R = a.lev, px[a.lev], RSI2[a.lev]
         held = self.sh.get(t, 0)
         if held:
             self.gc_new = self.gc_new or s["gc_new"]
@@ -449,27 +668,123 @@ class Book:
                 why = f"QQQ {s['chg'] * 100:.1f}% 급락 → 강제 매도"
             elif self.gc_until is not None and date < self.gc_until:
                 return []
-            elif s["rsi2"] >= RSI2["sell"]:
-                after_wait, self.gc_until = self.gc_until is not None, None
-                if after_wait:
-                    why = "골든크로스 지연이 끝나 매도"
-                elif s["fg"] <= RSI2["fear"]:
-                    return []
-                elif s["gc"] and self.gc_new and not self.gc_used:
-                    self.gc_until, self.gc_used = date + pd.Timedelta(days=RSI2["gc_days"]), True
-                    return []
-                else:
-                    why = f"RSI(2) {s['rsi2']:.0f} 매도"
             else:
+                over = s["rsi2"] >= R["sell"]
+                if self.gc_until is not None and over:
+                    why = "골든크로스 지연이 끝나 매도"
                 self.gc_until = None
+                if not why and R["target"] and p >= self.entry * (1 + R["target"] / 100):
+                    why = f"수익 목표 {R['target']:g}% 달성"
+                if not why and over:
+                    if s["fg"] <= FEAR:
+                        return []
+                    if s["gc"] and self.gc_new and not self.gc_used:
+                        self.gc_until, self.gc_used = date + pd.Timedelta(days=GC_DAYS), True
+                        return []
+                    why = f"RSI(2) {s['rsi2']:.0f} 매도"
             if not why:
                 return []
             self.gc_until, self.gc_used, self.gc_new = None, False, False
             return self._sell(t, held, p, why)
-        if s["rsi2"] <= RSI2["buy"] and s["fg"] < RSI2["greed"] and not (s["rest"] is not None and date <= s["rest"]):
-            self.gc_until, self.gc_used, self.gc_new = None, False, False
-            return self._buy(t, self.cash // (p * (1 + self.fee)), p, f"RSI(2) {s['rsi2']:.0f} 매수")
+        if s["rsi2"] <= R["buy"] and s["fg"] < GREED and not (s["rest"] is not None and date <= s["rest"]):
+            self.gc_until, self.gc_used, self.gc_new, self.entry = None, False, False, p
+            return self._all(t, p, f"RSI(2) {s['rsi2']:.0f} 매수")
         return []
+
+    # ---- ① ② ⑤ ⑦
+    def _buyhold(self, a, date, px, s, first):
+        p = px[a.lev]
+        self.note = "계속 보유"
+        return self._all(a.lev, p, "시작: 전액 매수" if first else "배당 재투자") if first or self.cash > p * 1.01 else []
+
+    def _dca(self, a, date, px, s, first):
+        v, p, out = self.v, px[a.lev], []
+        if first:
+            v.update(n=0, unit=self.cash / 24)
+        if v["n"] < 24 and (v["n"] == 0 or s["new_month"]):
+            v["n"] += 1
+            out = self._amt(a.lev, self.cash if v["n"] == 24 else v["unit"], p, f"적립 {v['n']}/24회")
+        elif v["n"] >= 24 and self.cash > p * 1.01:
+            out = self._all(a.lev, p, "남은 현금·배당 재투자")
+        self.note = f"적립 {v['n']}/24회 완료"
+        return out
+
+    def _schd(self, a, date, px, s, first):
+        eq, t = self.value(px), a.lev
+        cur = self.sh.get(t, 0) * px[t] / eq
+        why = ("시작: 반반 매수" if first else "분기 정기 리밸런싱" if s["new_month"] and date.month in (1, 4, 7, 10)
+               else "10%p 넘게 벌어져 다시 맞춤" if abs(cur - 0.5) > 0.10 else "")
+        out = self._to({k: math.floor(eq * 0.5 / (px[k] * (1 + self.fee)) + 1e-9) for k in (t, "SCHD")}, px, why) if why else []
+        self.note = " · ".join(f"{k} {self.sh.get(k, 0) * px[k] / self.value(px) * 100:.0f}%" for k in (t, "SCHD"))
+        return out
+
+    def _divgrow(self, a, date, px, s, first):
+        self.note = f"SCHD 보유 · 배당은 {a.lev} 매수"
+        return self._all("SCHD", px["SCHD"], "시작: SCHD 전액 매수") if first else self._all(a.lev, px[a.lev], f"배당으로 {a.lev} 매수")
+
+    # ---- ③
+    def _scale(self, a, date, px, s, first):
+        v, t, c, out = self.v, a.lev, px[a.lev], []
+        if v.get("p0") is None:
+            v.update(p0=c, budget=self.cash / 5, bought=0, sold=0)
+        while v["sold"] == 0 and v["bought"] < 5 and c <= v["p0"] * (1 - 0.1 * v["bought"]):
+            v["bought"] += 1
+            out += self._amt(t, v["budget"], c, f"분할매수 {v['bought']}차")
+        avg = self.basis[t] / self.sh[t] if self.sh.get(t) else 0
+        while avg and v["sold"] < 5 and self.sh.get(t) and c >= avg * (1 + 0.1 * (v["sold"] + 1)):
+            left, v["sold"] = 5 - v["sold"], v["sold"] + 1
+            out += self._sell(t, self.sh[t] if left == 1 else math.ceil(self.sh[t] / left), c, f"분할매도 {v['sold']}차")
+        self.note = f"분할매수 {v['bought']}/5 · 분할매도 {v['sold']}/5"
+        if not self.sh.get(t) and v["sold"] > 0:
+            v["p0"], self.note = None, "모두 매도 · 다음 거래일에 새로 시작"
+        return out
+
+    # ---- ⑪ V3.0
+    def _infinite(self, a, date, px, s, first):
+        v, t, c, out = self.v, a.lev, px[a.lev], []
+        star0, step, tp0 = (15.0, 1.5, 0.15) if t == "TQQQ" else (20.0, 2.0, 0.20)
+        if first:
+            v.update(unit=self.cash / 20, inv=0.0, gain=0.0)
+
+        def spent(od):
+            return sum(o.qty * o.price * (1 + self.fee) for o in od)
+
+        def T():
+            return math.ceil(v["inv"] / v["unit"] * 100 - 1e-9) / 100
+        q = self.sh.get(t, 0)
+        if not q:
+            out = self._amt(t, v["unit"], c, "새 사이클 첫 매수")
+            v.update(inv=spent(out), gain=0.0)
+            self.note = f"T {T():.2f} / 20"
+            return out
+        avg, n = self.basis[t] / q, T()
+        star, tp = avg * (1 + (star0 - step * n) / 100), avg * (1 + tp0)
+        if n > 19:
+            out = self._sell(t, q // 4 if q >= 4 else q, c, "원금 소진 → 1/4 매도")
+            v["inv"] *= self.sh.get(t, 0) / q
+            if c >= tp and self.sh.get(t):
+                out += self._sell(t, self.sh[t], c, f"평단 +{tp0 * 100:.0f}% 매도")
+        else:
+            if c >= star and q // 4:
+                out = self._sell(t, q // 4, c, "별지점 1/4 매도")
+                v["inv"] *= self.sh.get(t, 0) / q
+            if c >= tp and self.sh.get(t):
+                out += self._sell(t, self.sh[t], c, f"평단 +{tp0 * 100:.0f}% 매도")
+            if not out:
+                if n < 10:
+                    if c <= star - 0.01:
+                        out += self._amt(t, v["unit"] / 2, c, "별지점 매수 (절반)")
+                    if c <= avg:
+                        out += self._amt(t, v["unit"] / 2, c, "평단 매수 (절반)")
+                elif c <= star - 0.01:
+                    out += self._amt(t, v["unit"], c, "별지점 매수 (1회분)")
+                v["inv"] += spent(out)
+        v["gain"] += sum(o.gain for o in out)
+        self.note = f"T {T():.2f} / 20 · 평단 ${avg:,.2f}"
+        if not self.sh.get(t):
+            v.update(unit=v["unit"] + max(0.0, v["gain"]) / 40, inv=0.0)
+            self.note = "사이클 종료 · 다음 거래일에 새로 시작"
+        return out
 
 
 # ══════════════════════════════ 운용 결과 ══════════════════════════════
@@ -527,40 +842,102 @@ def orders_text(orders) -> str:
     return ", ".join(f"{o.ticker} {o.qty:,}주 {o.side}" for o in orders) or "매매 없음"
 
 
+def _merge(orders) -> list:
+    """같은 날 같은 종목 주문은 합쳐서 안내"""
+    m: dict = {}
+    for o in orders:
+        k = (o.side, o.ticker)
+        if k in m:
+            m[k].qty += o.qty
+            m[k].why += f" + {o.why}"
+        else:
+            m[k] = copy.copy(o)
+    return list(m.values())
+
+
 def _simulate_day(a, model, book, date, row, fg, first):
     m, b = copy.copy(model), copy.deepcopy(book)
     if isinstance(m, PlusModel):
         m.b = copy.copy(m.b)
     s = m.step(date, row, fg)
     b.new_year(date, row)
-    return m, b, s, b.trade(a, date, row, s, first)
+    return m, b, s, _merge(b.trade(a, date, row, s, first))
+
+
+def _rsi2_plan(a, model, book, ts, s0, P, lines, notes):
+    R, have = RSI2[a.lev], book.sh.get(a.lev, 0)
+
+    def add(x, text, side, n):
+        lines.append(Line("up" if x >= P else "down", text, x, x / P - 1, "", [Order(side, a.lev, n, x)]))
+    if have:
+        if book.gc_until is not None and ts < book.gc_until:
+            notes.append(f"골든크로스로 매도를 미루는 중이에요 ({day_text(book.gc_until)}까지).")
+        else:
+            x = model.s.price_at(R["sell"])
+            y = book.entry * (1 + R["target"] / 100) if R["target"] else float("inf")
+            if s0["fg"] <= FEAR:
+                notes.append(f"F&G {s0['fg']} — {FEAR} 이하라 RSI 매도는 보류돼요.")
+            if y <= x or (s0["fg"] <= FEAR and y < float("inf")):
+                add(y, f"수익 목표 {R['target']:g}%면 전량 매도", "매도", have)
+            elif s0["fg"] > FEAR:
+                add(x, f"RSI(2) {R['sell']:g} 이상이면 전량 매도", "매도", have)
+        notes.append("QQQ가 하루 5% 이상 떨어져 마감하면 가격과 상관없이 전량 매도예요.")
+    elif model.rest is not None and ts <= model.rest:
+        notes.append(f"QQQ 급락 뒤 쉬는 기간이에요. {day_text(model.rest)}까지 매수하지 않아요.")
+    elif s0["fg"] >= GREED:
+        notes.append(f"F&G {s0['fg']} — {GREED} 이상이라 매수를 보류해요.")
+    else:
+        x = model.s.price_at(R["buy"])
+        if x > 0:
+            add(x, f"RSI(2) {R['buy']:g} 이하면 전액 매수", "매수", int(max(book.cash, 0) // (x * (1 + book.fee))))
+            notes.append("QQQ가 하루 5% 이상 급락하는 날은 매수하지 않아요. 마감 전에 QQQ를 확인하고 주문을 취소하세요.")
+
+
+def _month_note(a, book, date) -> str:
+    """정해진 날에만 움직이는 매매법의 다음 날짜"""
+    d = date
+    if a.kind == "dual":
+        while next_session(d).month == d.month:
+            d = next_session(d)
+        return ("이날이 한 달에 한 번 판단하는 날이에요. QQQ와 SOXX가 서로 다르게 움직이면 결과가 달라질 수 있어요." if d == date
+                else f"매달 마지막 거래일에만 판단해요. 다음 판단일은 {day_text(d)}이에요.")
+    d = next_session(date)
+    while not (d.month != date.month and (a.kind != "schd" or d.month in (1, 4, 7, 10))):
+        d = next_session(d)
+    if a.kind == "schd":
+        return f"다음 정기 리밸런싱은 {day_text(d)}이에요. 그 전에도 비중이 10%p 넘게 벌어지면 맞춰요."
+    return f"다음 적립일은 {day_text(d)}이에요." if a.kind == "dca" and book.v.get("n", 0) < 24 else ""
 
 
 def _plan(a, model, book, date: dt.date, row0: dict, fg, first: bool, beta: float):
     """하루 계획: 지금 가격 그대로일 때 + 종가가 달라질 때"""
-    ts = pd.Timestamp(date)
+    ts, own = pd.Timestamp(date), a.ref == a.lev
 
     def at(m: float):
         row = dict(row0)
-        if a.ref == a.lev or a.key.startswith("rsi2"):
+        if own:
             row[a.lev] = row0[a.lev] * (1 + m)
         else:
             row[a.ref] = row0[a.ref] * (1 + m)
             row[a.lev] = row0[a.lev] * max(1 + 3 * m, 0.01)
-            if a.key == "plus":
+            if a.kind == "plus":
                 row["SOXL"] = row0["SOXL"] * max(1 + beta * m, 0.01)
+            elif a.kind in ("dual", "rot10"):
+                row["SOXX"] = row0["SOXX"] * (1 + beta * m)
+                row["SOXL"] = row0["SOXL"] * max(1 + 3 * beta * m, 0.01)
         return (row,) + _simulate_day(a, model, book, ts, row, fg, first)
 
     row, m1, b1, s0, flat = at(0.0)
     lines, notes, P = [], [], row0[a.lev]
 
-    def ln(m, text=None):
-        r, _, _, s, od = at(m)
+    def ln(m):
+        r, _, b, s, od = at(m)
         x = r[a.lev]
-        ref = f"{a.ref} ${r[a.ref]:,.2f}" if a.ref != a.lev and not a.key.startswith("rsi2") else ""
-        return Line("up" if m > 0 else "down", text or s["why"] or s["state"], x, x / P - 1, ref, od)
+        ref = "" if own else f"{a.ref} ${r[a.ref]:,.2f}"
+        text = s["why"] or " + ".join(dict.fromkeys(o.why for o in od)) or ("사고팔 구간이 아님" if own else s["state"])
+        return Line("up" if m > 0 else "down", text, x, x / P - 1, ref, od)
 
-    if a.key.startswith("rebal"):
+    if a.kind == "rebal":
         if first:
             notes.append("첫날은 RSI와 상관없이 시작 금액의 50%만 사고, 다음 거래일부터 목표 비중에 맞춰요.")
         else:
@@ -572,66 +949,59 @@ def _plan(a, model, book, date: dt.date, row0: dict, fg, first: bool, beta: floa
                     pts[x] = k
             lines = [ln(m) for m in sorted(pts, reverse=True)]
             notes.append("종가 직전 가격이 표와 다르면 가까운 줄을 기준으로 수량을 맞추세요.")
-    elif a.key.startswith("rsi2"):
-        have = book.sh.get(a.lev, 0)
-        if have:
-            x = model.s.price_at(RSI2["sell"])
-            wait = book.gc_until is not None and ts < book.gc_until
-            if not wait:
-                lines.append(Line("up" if x >= P else "down", f"RSI(2) {RSI2['sell']:g} 이상이면 전량 매도", x, x / P - 1, "",
-                                  [Order("매도", a.lev, have, x)]))
-            else:
-                notes.append(f"골든크로스로 매도를 미루는 중이에요 ({day_text(book.gc_until)}까지).")
-            if s0["fg"] <= RSI2["fear"]:
-                notes.append(f"F&G {s0['fg']} — {RSI2['fear']} 이하라 RSI 매도는 보류돼요.")
-            notes.append("QQQ가 하루 5% 이상 떨어져 마감하면 가격과 상관없이 전량 매도예요.")
-        else:
-            rest = model.rest is not None and ts <= model.rest
-            x = model.s.price_at(RSI2["buy"])
-            if rest:
-                notes.append(f"QQQ 급락 뒤 쉬는 기간이에요. {day_text(model.rest)}까지 매수하지 않아요.")
-            elif s0["fg"] >= RSI2["greed"]:
-                notes.append(f"F&G {s0['fg']} — {RSI2['greed']} 이상이라 매수를 보류해요.")
-            elif x > 0:
-                n = int(max(book.cash, 0) // (x * (1 + book.fee)))
-                lines.append(Line("up" if x >= P else "down", f"RSI(2) {RSI2['buy']:g} 이하면 전액 매수", x, x / P - 1, "",
-                                  [Order("매수", a.lev, n, x)]))
-                notes.append("QQQ가 하루 5% 이상 급락하는 날은 매수하지 않아요. 마감 전에 QQQ를 확인하고 주문을 취소하세요.")
+    elif a.kind == "rsi2":
+        _rsi2_plan(a, model, book, ts, s0, P, lines, notes)
     else:
         def key(r):
-            _, _, _, s, od = r
-            return tuple(s["w"].get(t, 0.0) for t in a.assets), tuple((o.side, o.ticker) for o in od)
+            """(목표 비중, 1% 넘는 주문의 종류별 금액 비율)"""
+            rw, _, b, s, od = r
+            eq = max(b.value(rw), 1e-9)
+            amt = {(o.side, o.ticker): o.qty * o.price / eq for o in od if o.qty * o.price / eq > 0.01 or not s.get("w")}
+            return tuple((s.get("w") or {}).get(t, 0.0) for t in a.assets), amt
 
         def same(x, y):
-            return x[1] == y[1] and max(abs(i - j) for i, j in zip(x[0], y[0])) <= 0.05
+            if x[1].keys() != y[1].keys() or max(abs(i - j) for i, j in zip(x[0], y[0])) > 0.05:
+                return False
+            return bool(x[0] and max(x[0]) > 0) or all(abs(v - y[1][k]) <= max(0.25 * v, 0.004) for k, v in x[1].items())
+        width = 0.0075 if own else 0.0025                # 한 칸 (own: 그 종목 ±30%, 아니면 지수 ±10%)
         for sign in (1, -1):
             last, n = key(at(0.0)), 0
             for i in range(1, 41):
-                m = sign * i * 0.0025
-                if same(key(at(m)), last):
+                m = sign * i * width
+                now = key(at(m))
+                if same(last, now):
                     continue
-                lo, hi = m - sign * 0.0025, m
-                for _ in range(10):
+                lo, hi = m - sign * width, m
+                for _ in range(12):
                     mid = (lo + hi) / 2
-                    lo, hi = (mid, hi) if same(key(at(mid)), last) else (lo, mid)
+                    lo, hi = (mid, hi) if same(last, key(at(mid))) else (lo, mid)
                 lines.append(ln(hi))
-                last, n = key(at(m)), n + 1
-                if n >= 3:
+                last, n = key(at(hi)), n + 1
+                if n >= 4:
                     break
         lines.sort(key=lambda l: -l.price)
         lines.sort(key=lambda l: l.side != "up")
-        if not lines:
-            notes.append(f"{a.ref}가 하루 ±10% 안에서 움직이면 신호가 바뀌지 않아요.")
-        else:
+        if a.kind in ("dual", "dca", "schd"):
+            x = _month_note(a, b1, date)
+            if x:
+                notes.append(x)
+        if own:
+            if lines:
+                notes.append(f"{a.lev} 종가만 보고 판단해요. 마감 직전 가격이 들어가는 줄대로 주문하세요.")
+            elif a.kind in ("scale", "infinite") and not first:
+                notes.append(f"{a.lev}가 하루 ±30% 안에서 움직이면 할 일이 바뀌지 않아요.")
+        elif not lines and not (a.kind == "dual" and next_session(date).month == date.month):
+            notes.append(f"{a.ref}가 하루 ±10% 안에서 움직이면 할 일이 바뀌지 않아요.")
+        elif lines:
             notes.append(f"판단 기준은 {a.ref} 종가예요. {a.lev} 가격은 {a.ref} 변동의 3배로 계산한 근사치예요.")
-    return Plan(date, session_text(date), flat, s0["state"], lines, notes), m1, b1, row
+    return Plan(date, session_text(date), flat, b1.note or s0["state"], lines, notes), m1, b1, row
 
 
 def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start, capital: float,
               fee: float = FEE, tax: bool = False) -> Run:
     a = sg.algo
-    s_day = session_on_or_after(max(pd.Timestamp(start), MODEL_START).date())
-    cols = list(dict.fromkeys((a.ref, "QQQ") + a.assets))
+    s_day = session_on_or_after(max(pd.Timestamp(start), MODEL_START, sg.index[0]).date())     # SCHD 는 상장일(2011-10-20)부터
+    cols = _cols(a)
     c = close[cols].reindex(sg.index)
     book = Book(capital, fee, tax)
     dates = sg.index[sg.index >= pd.Timestamp(s_day)]
@@ -666,8 +1036,8 @@ def start_run(sg: Signals, close: pd.DataFrame, div: pd.DataFrame | None, start,
         eq, prev, mdd, hold = float(capital), float(capital), 0.0, 0.0
     run = Run(a, s_day, float(capital), bool(len(hist)), sg.index[-1].date(), hist, trades, dict(book.sh),
               {t: book.basis[t] / q for t, q in book.sh.items()}, px, book.cash, eq, eq / capital - 1, eq / prev - 1, mdd, hold,
-              book.gains.get(sg.index[-1].year, 0.0), tax_paid, sg.sig[-1]["state"], today, [])
-    beta = _beta(close, "SOXL", "QQQ") if a.key == "plus" else 3.0
+              book.gains.get(sg.index[-1].year, 0.0), tax_paid, book.note or sg.sig[-1]["state"], _merge(today), [])
+    beta = _beta(close, "SOXL", "QQQ") if a.kind == "plus" else _beta(close, "SOXX", "QQQ") if a.kind in ("dual", "rot10") else 3.0
     d1 = max(next_session(run.last_date), s_day)
     p1, m1, b1, r1 = _plan(a, sg.model, book, d1, px, sg.fg_last, not run.started, beta)
     d2 = next_session(d1)
@@ -683,7 +1053,7 @@ def todo(run: Run) -> list[str]:
     chk = c - dt.timedelta(minutes=10)
     if not run.started:
         out.append(f"개장 전까지 계좌에 ${run.capital:,.0f}를 준비하세요.")
-    if a.key.startswith("rsi2") and p.lines and not any(n.startswith("F&G") for n in p.notes):
+    if a.kind == "rsi2" and p.lines and not any(n.startswith("F&G") for n in p.notes):
         x = p.lines[0]
         side = x.orders[0].side
         out.append(f"{a.lev} ${x.price:,.2f}에 '종가 지정가(LOC)' {side} {x.orders[0].qty:,}주 주문을 걸어 두세요. "
@@ -694,9 +1064,9 @@ def todo(run: Run) -> list[str]:
         out.append("지금 가격 그대로면 첫날에는 사지 않고 현금으로 기다려요.")
     else:
         out.append("지금 가격 그대로면 매매 없이 그대로 보유해요.")
-    if p.lines and not a.key.startswith("rsi2"):
+    if p.lines and a.kind != "rsi2":
         out.append(f"마감 10분 전({day_text(chk)} {chk:%H:%M})에 가격을 확인하고, 아래 표의 가격에 닿았으면 그 줄의 매매로 바꾸세요.")
-    elif p.orders and not a.key.startswith("rsi2"):
+    elif p.orders and a.kind != "rsi2":
         out.append(f"수량은 마감 10분 전({day_text(chk)} {chk:%H:%M}) 가격으로 한 번 더 맞추면 정확해요.")
     return out
 
